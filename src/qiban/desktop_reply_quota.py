@@ -180,6 +180,10 @@ def _qq_accounts(store, db=None, *, qq=None):
 
 
 def _wechat_accounts(store, installation, db=None):
+    from .archived_account_settings import has_local_connector
+
+    if not has_local_connector():
+        return []
     from companion_wechat.db_source import SourceError, validate_enrollment
     from companion_wechat.native.protocol import personal
 

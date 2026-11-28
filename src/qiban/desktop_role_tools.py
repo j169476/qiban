@@ -35,11 +35,14 @@ def row(store, scope, name, db, *, enrolled):
 
 
 def registered(manager, platform, account, db):
-    from .desktop_wechat import selection
-    from .desktop_wechat_targets import identity
-
     if platform not in ("qq", "wechat") or not isinstance(account, str):
         raise AssistantError("management_request", "平台或账号无效")
+    if platform == "wechat":
+        from .archived_account_settings import has_local_connector, selection
+
+        if not has_local_connector():
+            raise AssistantError("platform_unavailable", "个人微信收发请在 Ubuntu 桌面使用 qiban-bridges。")
+        from .desktop_wechat_targets import identity
     entry = next((e for e in accounts(manager, db) if (e["platform"], e["account"]) == (platform, account)), None)
     names = dict(manager.store.state(catalog_key(platform, account), {}, db))
     if entry:

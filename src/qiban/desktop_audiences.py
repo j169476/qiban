@@ -7,6 +7,8 @@ from dataclasses import asdict
 from companion_core.errors import AssistantError
 from companion_core.reply_audience import Audience, change, preview, read
 
+from .archived_account_settings import has_local_connector, profile, selection
+
 
 class DesktopAudiences:
     def __init__(self, manager):
@@ -17,11 +19,12 @@ class DesktopAudiences:
         if platform not in ("qq", "wechat") or kind not in ("private", "group"):
             raise AssistantError("management_request", "未知回复范围")
         if platform == "wechat":
-            from .desktop_wechat import _profile, selection
+            if not has_local_connector():
+                raise AssistantError("platform_unavailable", "个人微信收发请在 Ubuntu 桌面使用 qiban-bridges。")
             store, install = self.manager.store, self.manager.installation
             login = selection(store,install)["selected"]
             if login:
-                _, key = _profile(store,install,login)
+                _, key = profile(store,install,login)
                 source = store.state(key)
                 if source:
                     return Audience("wechat",source["identity"],kind)
@@ -50,7 +53,6 @@ class DesktopAudiences:
             },
         }
         if platform == "wechat":
-            from .desktop_wechat import selection
             result["display_account"] = selection(self.manager.store,self.manager.installation)["selected"]
         return result
 
@@ -63,7 +65,6 @@ class DesktopAudiences:
         value = preview(self.manager.store, category, enabled)
         selection_revision = None
         if platform == "wechat":
-            from .desktop_wechat import selection
             selected = selection(self.manager.store,self.manager.installation)
             selection_revision = selected["revision"]
             value["message"] = value["message"].replace(account,selected["selected"])
@@ -86,7 +87,6 @@ class DesktopAudiences:
         value = pending[3]
         category = self.category(value["scope"]["platform"], value["scope"]["kind"])
         if category.platform == "wechat":
-            from .desktop_wechat import selection
             if selection(self.manager.store,self.manager.installation)["revision"] != pending[4]:
                 raise AssistantError("edit_conflict","微信账号选择已改变，请重新核对")
         if asdict(category) != value["scope"]:

@@ -1,7 +1,13 @@
-"""State keys retained when restoring a pre-1.2 Windows personal profile."""
+"""Read settings from a pre-1.2 personal profile without loading platform drivers."""
+from importlib.util import find_spec
+
 from companion_core.contracts import stable_key
 
 SETUP = "desktop-wechat-source-v1"
+
+
+def has_local_connector():
+    return find_spec("qiban.desktop_wechat") is not None
 
 
 def enrollment_key(installation):

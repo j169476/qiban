@@ -6,6 +6,7 @@ number below is synthetic.
 """
 import hashlib
 import secrets
+import sys
 import uuid
 
 from companion_core.reply_authorization import ReplyAuthorizations, ReplyScope
@@ -112,6 +113,19 @@ def audit_rows(store, operation):
 
 
 # --- offline reading and writing ------------------------------------------------
+
+
+def test_qq_management_without_the_optional_windows_wechat_driver(pg_store, monkeypatch):
+    seeded(pg_store)
+    service = service_for(pg_store)
+    for name in ("companion_wechat", "qiban.desktop_wechat", "qiban.desktop_wechat_targets"):
+        monkeypatch.setitem(sys.modules, name, None)
+    assert [row["account"] for row in result(service, "reply_quota.summary", {"after": ""})["accounts"]] == [OWNER]
+    qq = {"platform": "qq", "account": OWNER, "after": ""}
+    assert result(service, "group_modes.list", qq)["items"]
+    assert denied(service, "group_modes.list", {**qq, "platform": "wechat"}) == "platform_unavailable"
+    assert denied(service, "audience.status", {"platform": "wechat"}) == "platform_unavailable"
+    assert result(service, "audience.status", {"platform": "qq"})["ready"]
 
 
 def test_saved_qq_account_reads_and_writes_defaults_without_a_connector(pg_store):
