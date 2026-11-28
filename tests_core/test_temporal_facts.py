@@ -21,8 +21,8 @@ def store(tmp_path):
     return store
 
 
-def context(store, text, native="one", *, account="bot", user="user", conversation="dm"):
-    event = Event("wechat", account, native, ActorRef("wechat", user), conversation, NOW.isoformat(), text)
+def context(store, text, native="one", *, account="bot", user="user", conversation="dm", occurred=NOW):
+    event = Event("wechat", account, native, ActorRef("wechat", user), conversation, occurred.isoformat(), text)
     events.ingest(store, event)
     governed = GovernedContext(store, event)
     governed.classify_event()
@@ -47,6 +47,52 @@ def test_explicit_change_preserves_old_fact_and_answer_time(store):
     assert {(row["value"], row["status"]) for row in final.context()["items"]} == {
         ("上海", "historical"), ("杭州", "active")}
     assert store.read("memories", old)["data"]["content"] == "我住上海"
+
+
+@pytest.mark.parametrize(("text", "quote", "name", "stored"), [
+    ("请叫我小a。明早的蓝色文件袋我自己带。", "请叫我小a。", "小a", "请叫我小a。"),
+    ("以后叫我阿北。", "以后叫我阿北。", "阿北", "以后叫我阿北。"),
+    ("对了，我叫麦团。以后签到就用这个名字。", "对了，我叫麦团。以后签到就用这个名字。",
+     "麦团", "我叫麦团。"),
+])
+def test_current_name_with_event_date_keeps_instant_and_literal_source(store, text, quote, name, stored):
+    occurred = NOW.replace(hour=19, minute=17, second=43)  # October 25 in the configured Shanghai timezone.
+    facts = context(store, text, occurred=occurred)
+    proposal = update(quote, name, attribute="preferred_name", date="2026-10-25")
+    assert facts.save_incoming([proposal]) == {"written": 1, "rejected": 0}
+    item, = facts.context()["items"]
+    assert (item["quote"], item["value"], item["valid_from"]) == (stored, name, occurred.isoformat())
+    assert store.read("memories", item["id"])["data"]["source"]["reference"] == facts.event.id
+    assert facts.save_incoming([proposal])["written"] == 0
+
+
+@pytest.mark.parametrize(("text", "quote", "date"), [
+    ("可能以后会改名字。", "请叫我小a。", "2026-10-24"),
+    ("如果报名成功，请叫我小a。", "请叫我小a。", "2026-10-24"),
+    ("明天起，请叫我小a。", "请叫我小a。", None),
+    ("明天起，请叫我小a。", "请叫我小a。", "2026-10-24"),
+    ("私下里，请叫我小a。", "请叫我小a。", "2026-10-24"),
+    ("请叫我小a。只是举个例子。", "请叫我小a。只是举个例子。", "2026-10-24"),
+    ("请叫我小a。只是举个例子。", "请叫我小a。", "2026-10-24"),
+    ("她说「请叫我小a。」", "请叫我小a。", "2026-10-24"),
+    ("别叫我小a。", "叫我小a。", "2026-10-24"),
+    ("请叫我小a吗？", "请叫我小a", "2026-10-24"),
+    ("请叫我小a。", "请叫我小a。", "2026-10-26"),
+])
+def test_model_date_cannot_supply_an_uncommitted_or_out_of_scope_name(store, text, quote, date):
+    facts = context(store, text)
+    assert facts.save_incoming([update(quote, "小a", attribute="preferred_name", date=date)]) == {
+        "written": 0, "rejected": 1}
+
+
+def test_date_rules_stay_explicit_for_scheduled_names_and_other_attributes(store):
+    text = "我将在2026-12-01改称呼为春禾"
+    name = context(store, text)
+    assert name.save_incoming([update(text, "春禾", attribute="preferred_name", date="2026-12-01")])["written"] == 1
+    item, = name.context()["items"]
+    assert (item["status"], item["valid_from"]) == ("future", "2026-11-30T16:00:00+00:00")
+    residence = context(store, "我住上海", "residence")
+    assert residence.save_incoming([update("我住上海", "上海", date="2026-10-24")]) == {"written": 0, "rejected": 1}
 
 
 def test_newer_statement_without_correction_stays_disputed(store):

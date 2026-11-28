@@ -175,13 +175,13 @@ class QQModule:
         event = normalize_native(raw, self.options, identity=identity,
                                  sent_reference=lambda kind, target, identifier:
                                  self.store.state(self.sent_key(kind, target, identifier)) is not None)
-        self._accept_event(event, history_status=report)
+        self._accept_event(event, history_status=report, native=(raw,identity))
 
     def accept_native_page(self, packet, *, identity, catchup=False):
         """Commit an owned native receiver page before acknowledging its position."""
         return self.native_inbox.publish(packet, identity=identity, catchup=catchup)
 
-    def _accept_event(self, event, *, history_status=None):
+    def _accept_event(self, event, *, history_status=None, native=None):
         if event is None:
             return
         stamp = datetime.fromisoformat(event.occurred_at).timestamp()
@@ -209,6 +209,9 @@ class QQModule:
                 return
             receipt = events.ingest(self.store, event)
             require(not receipt["changed"], "qq_event_conflict")
+            if native and event.visibility == "group":
+                from .address_references import bind
+                bind(self.store,db,*native,event,receipt["version"])
             if history_status is not None:
                 self.merged.record_history(event, history_status)
             queue = self.store.state(self.queue_key, [], db)
@@ -368,12 +371,12 @@ class QQModule:
         return admission["ticket"], run["generation"]
 
     @asynccontextmanager
-    async def decision_material(self, event, *, guard):
+    async def decision_material(self, event, *, guard, omitted_events=()):
         from companion_core.media_budget import prepare_unread
 
         await asyncio.to_thread(guard)
         ticket, generation = self.validate_event(event)
-        media = prepare_unread(self.store, self.merged, event)
+        media = prepare_unread(self.store, self.merged, event, omitted_events=omitted_events)
         material = {**self.participation.context(ticket, generation), "images_read": 0,
                     "attachments_read": 0, "attachment_status": "not_processed", "media_budget": media,
                     "attachment_guidance": "仅依据本轮实际提供的附件片段回答；未提供图片或语音时不能声称看过或听过。"}
@@ -415,7 +418,8 @@ class QQModule:
                 from .file_replies import ReplyFiles
                 scope = self.scope(event)
                 authorization = ReplyAuthorizations(self.store).version(scope)
-                material['files'] = ReplyFiles(self.store).candidates(scope, authorization, event.text)
+                material['files'] = ReplyFiles(self.store).candidates(scope, authorization, event.text,
+                                                                     omitted_events=omitted_events)
                 MediaOriginals(self.store).hold(owner, task, [item['id'].split(':',1)[1]
                     for item in material['files']['items'] if item['id'].startswith('attachment:')])
             await asyncio.to_thread(guard)

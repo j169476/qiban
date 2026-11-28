@@ -37,7 +37,7 @@ class ReplyFiles:
         self.store = store
         self.library, self.originals = FileLibrary(store), MediaOriginals(store)
 
-    def candidates(self, scope, authorization, text):
+    def candidates(self, scope, authorization, text, *, omitted_events=()):
         items = [{**item, "id": "library:" + item["id"]} for item in
                  self.library.candidates(scope, authorization, text)]
         with self.store.lock, self.store.db() as db:
@@ -46,6 +46,8 @@ class ReplyFiles:
                               (scope.id,)).fetchall()
             originals = []
             for row in rows:
+                if row['event_id'] in omitted_events:
+                    continue
                 item = self.originals._summary(row)
                 if item["kind"] != "file":
                     continue

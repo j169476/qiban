@@ -128,6 +128,20 @@ async def test_real_protocol_result_or_failure_and_cleanup(tmp_path, monkeypatch
     assert store.value["active"] == first
 
 
+async def test_legacy_nonrole_turn_looks_up_cli_only_on_execution(tmp_path, monkeypatch):
+    *_, model, run, jobs, clients = execution(tmp_path, monkeypatch)
+    model.executable = None
+    lookups = []
+    def missing():
+        lookups.append(True)
+        raise AssistantError("model_unavailable", "未找到本机 CLI")
+    monkeypatch.setattr("qiban.desktop_codex.executable", missing)
+    with pytest.raises(AssistantError) as error:
+        await run()
+    assert error.value.code == "model_unavailable" and lookups == [True]
+    assert not jobs and not clients
+
+
 async def wait_started(jobs):
     async with asyncio.timeout(3):
         while not jobs or not (jobs[-1].home / "started").exists():

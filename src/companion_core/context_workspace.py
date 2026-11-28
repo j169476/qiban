@@ -4,6 +4,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from uuid import NAMESPACE_OID, uuid4, uuid5
 
+from . import reply_pipeline as pipeline
 from .context_budget import PROPERTIES
 from .errors import AssistantError
 
@@ -12,8 +13,8 @@ PREFIX = "reply-workspace:version:"
 PRESETS = "reply-workspace:preset:"
 DEFAULT_PRESET = {"id": "default", "name": "默认", "revision": "initial"}
 SCENES = ("private", "group", "public")
-LAYERS = ("memory_records", "summary", "relations", "growth", "catalog", "files", "stickers")
-DEFAULT = {"guidance": {}, "limits": {}, "order": list(LAYERS)}
+LAYERS = pipeline.LEGACY  # Existing budget priority slots.
+DEFAULT = {"guidance": {}, "limits": {}, "order": list(pipeline.CATALOG), "disabled": ["polish"]}
 
 
 def revision(store, version=None, db=None):
@@ -29,22 +30,26 @@ def revision(store, version=None, db=None):
     if "preset" not in record:
         record = {**record, "preset": {"id": uuid5(NAMESPACE_OID, PREFIX + version).hex,
                                       "name": "升级前方案", "revision": version}}
-    return record
+    return {**record, "config": pipeline.upgrade(record["config"])}
 
 
 def validate_config(value):
-    if not isinstance(value, dict) or set(value) - {"disabled"} != set(DEFAULT):
+    if not isinstance(value, dict) or set(value) - {"disabled", "templates"} != {"guidance", "limits", "order"}:
         raise AssistantError("workspace_config", "配置字段有误")
     guidance, limits, order = value["guidance"], value["limits"], value["order"]
     disabled = value.get("disabled", [])
-    if (not isinstance(disabled, list) or len(disabled) > len(LAYERS)
-            or any(v not in LAYERS for v in disabled) or len(set(disabled)) != len(disabled)):
+    templates = value.get("templates", {})
+    if (not isinstance(disabled, list) or
+            any(not isinstance(v, str) or v not in pipeline.CATALOG or v == "reply" for v in disabled)
+            or len(set(disabled)) != len(disabled)):
         raise AssistantError("workspace_config", "停用的资料层有误")
     if (not isinstance(guidance, dict) or set(guidance) - set(SCENES)
             or any(not isinstance(v, str) or len(v) > 2000 for v in guidance.values())
             or not isinstance(limits, dict) or set(limits) - set(PROPERTIES)
-            or not isinstance(order, list) or len(order) != len(LAYERS)
-            or not all(isinstance(v, str) for v in order) or set(order) != set(LAYERS)):
+            or not isinstance(templates, dict) or set(templates) - pipeline.CATALOG.keys()
+            or any(not isinstance(v, str) or len(v) > 8000 for v in templates.values())
+            or not isinstance(order, list) or not all(isinstance(v, str) for v in order)
+            or len(set(order)) != len(order) or set(order) not in (set(LAYERS), set(pipeline.CATALOG))):
         raise AssistantError("workspace_config", "场景说明、预算或资料顺序有误")
     for key, number in limits.items():
         if type(number) is not int or not PROPERTIES[key]["minimum"] <= number <= PROPERTIES[key]["maximum"]:
@@ -53,7 +58,9 @@ def validate_config(value):
 
 def state(store, db=None):
     active = revision(store, db=db)
-    return {"active": active, "scenes": list(SCENES), "layers": list(LAYERS)}
+    return {"active": active, "scenes": list(SCENES), "layers": list(LAYERS),
+            "catalog": list(pipeline.CATALOG.values()),
+            "stages": [{"id": k, "label": v} for k, v in pipeline.STAGES.items()]}
 
 
 @contextmanager
@@ -102,7 +109,7 @@ def import_previous_settings(store, db):
     old_key = "reply-workspace:draft"
     draft = store.state(old_key, db=db)
     if draft:
-        if draft["config"] != active["config"]:
+        if pipeline.upgrade(draft["config"]) != active["config"]:
             identifier = uuid4().hex
             store.set_state(PRESETS + identifier, {"id": identifier, "name": "升级前草稿",
                             "revision": uuid4().hex, "config": draft["config"]}, db)
@@ -110,8 +117,8 @@ def import_previous_settings(store, db):
 
 
 def policy(settings, pinned):
-    config = pinned["config"]
-    return {**settings, **config["limits"], "workspace_order": config["order"],
+    config = pipeline.upgrade(pinned["config"])
+    return {**settings, **config["limits"], "workspace_order": [k for k in config["order"] if k in LAYERS],
             "workspace_disabled": config.get("disabled", []), "workspace_version": pinned["version"]}
 
 

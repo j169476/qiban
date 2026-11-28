@@ -63,14 +63,16 @@ def copy_licenses(bundle, lock):
     with zipfile.ZipFile(sources/"qiban-sources.zip","w",compression=zipfile.ZIP_DEFLATED) as archive:
         paths = [ROOT/name for name in ("LICENSE","THIRD_PARTY_NOTICES.md","pyproject.toml")]
         for package in ("bili_assistant","companion_core","companion_codex","companion_service",
-                        "companion_qq","companion_wechat","qiban"):
+                        "companion_qq","qiban"):
             paths.extend((ROOT/"src"/package).rglob("*"))
         probe = Path(__file__).parent
-        paths.extend(probe.glob("*"))
+        paths.extend(p for p in probe.glob("*") if "wechat" not in p.name.lower())
         for folder in ("Assets","licenses","upgrade"):
             paths.extend((probe/folder).rglob("*"))
         for path in sorted(paths):
-            if path.is_file() and "__pycache__" not in path.parts and path.suffix not in (".pyc",".pyo"):
+            if (path.is_file() and "__pycache__" not in path.parts
+                    and not path.match("src/qiban/desktop_wechat*.py")
+                    and path.suffix not in (".pyc",".pyo")):
                 archive.write(path,path.relative_to(ROOT))
 
 
@@ -93,6 +95,8 @@ def main():
                "--icon", str(ROOT / "scripts/desktop_probe/Assets/qiban.ico"),
                "--name", "Qiban.Storage", "--distpath", str(output), "--workpath", str(work / "build"),
                "--specpath", str(work), "--paths", str(ROOT / "src"),
+               "--exclude-module", "companion_wechat", "--exclude-module", "qiban.desktop_wechat",
+               "--exclude-module", "qiban.desktop_wechat_targets", "--exclude-module", "qiban.desktop_wechat_window",
                "--collect-data", "tzdata",
                "--collect-data", "bilibili_api", "--hidden-import", "bilibili_api.clients.HTTPXClient",
                "--copy-metadata", "bilibili-api-python",
@@ -105,7 +109,6 @@ def main():
     command[-1:-1] = ["--add-data", str(ROOT / "src/companion_core/sql")+";companion_core/sql"]
     command[-1:-1] = ["--add-data", str(ROOT / "src/companion_core/history_model")+";companion_core/history_model"]
     command[-1:-1] = ["--add-data", str(ROOT / "src/companion_qq/native")+";companion_qq/native"]
-    command[-1:-1] = ["--add-data", str(ROOT / "src/companion_wechat/native")+";companion_wechat/native"]
     with (work / "build.log").open("w", encoding="utf8") as log:
         subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT, cwd=work)
     bundle = output / "Qiban.Storage"

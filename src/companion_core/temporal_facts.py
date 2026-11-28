@@ -25,6 +25,7 @@ FACT["properties"]["confirmation"] = obj({"by": TEXT, "reason": {"type": "string
     "at": {"type": "string", "format": "date-time"}, "chosen": TEXT})
 FACT["properties"]["correction"] = obj({"by": TEXT, "reason": {"type": "string", "minLength": 1, "maxLength": 1000},
     "at": {"type": "string", "format": "date-time"}, "original": TEXT, "original_value": TEXT})
+FACT["properties"]["name_usage"] = {"enum": ["private", "group", "general"]}
 UPDATES = {"type": "array", "maxItems": 3, "items": UPDATE}
 PROMPT = (
     "personal_facts 是程序按本会话来源计算的人物事实：active 为当前有效，historical 为旧状态，"
@@ -41,7 +42,7 @@ PROMPT = (
 )
 PREDICATES = {
     "residence": re.compile(r"住|居|搬|live|moved", re.I),
-    "preferred_name": re.compile(r"叫|称呼|名字|call|name", re.I),
+    "preferred_name": re.compile(r"叫|喊我|称呼|名字|昵称|网名|call|name", re.I),
     "drink_preference": re.compile(r"喝|饮|咖啡|茶|drink|coffee|tea|beverage", re.I),
     "food_preference": re.compile(r"吃|食|饭|菜|eat|food", re.I),
     "conversation_preference": re.compile(r"(?:希望|喜欢|习惯|不想|更愿意|的时候别|的时候先).*(?:你|回复|建议|听我说|聊天|安慰|追问|称呼)|prefer.*(?:reply|listen|advice)", re.I),
@@ -178,6 +179,33 @@ class PersonalFacts:
             db.execute('BEGIN IMMEDIATE')
             return self._save(updates)
 
+    def save_incoming(self, updates):
+        from .address_names import immediate_name_quote, self_names
+
+        proposed = []
+        for update in updates:
+            if update["attribute"] == "preferred_name":
+                quote, date = update["quote"].strip(), update["valid_from"]
+                clause = immediate_name_quote(self.event.text, quote, update["value"].strip(), self.event.visibility)
+                if clause is not None and not re.search(r"\d{4}-\d{2}-\d{2}", quote):
+                    # A model can echo the event's calendar day even when the speaker
+                    # gave no date. The source of an immediate assertion is its event
+                    # timestamp, including the time of day and order of same-day edits.
+                    if date is not None:
+                        zone = ZoneInfo(self.governed.store.read("policy")["data"].get("timezone", "Asia/Shanghai"))
+                        event_day = datetime.fromisoformat(self.event.occurred_at).astimezone(zone).date()
+                        if date == event_day.isoformat():
+                            date = None
+                    update = {**update, "quote": clause, "valid_from": date}
+            proposed.append(update)
+        for value, quote in self_names(self.event.text, self.event.visibility):
+            if (quote.startswith(("我的昵称是", "我的网名是"))
+                    and immediate_name_quote(self.event.text, quote, value, self.event.visibility) is not None
+                    and not any(u["attribute"] == "preferred_name" and u["value"] == value for u in proposed)):
+                proposed.append({"attribute":"preferred_name", "value":value, "quote":quote,
+                                 "valid_from":None, "supersedes":[]})
+        return self.save(proposed)
+
     def _save(self, updates):
         if not updates or not self.available:
             return {"written": 0, "rejected": len(updates or [])}
@@ -192,11 +220,26 @@ class PersonalFacts:
                 rejected += 1
                 continue
             quote, value = update["quote"].strip(), update["value"].strip()
+            named = False
+            name_usage = None
+            if update["attribute"] == "preferred_name":
+                from .address_names import GROUP, PRIVATE, immediate_name_quote, self_names, usage
+                if (self.event.visibility == "private" and GROUP.search(quote)
+                        or self.event.visibility == "group" and PRIVATE.search(quote)):
+                    rejected += 1
+                    continue
+                named = (value, quote.strip(" 。！!")) in self_names(event.text, event.visibility)
+                if named and update["valid_from"] is None and immediate_name_quote(
+                        event.text, quote, value, event.visibility) is None:
+                    # A comma-delimited name may have lost the condition in its own sentence.
+                    rejected += 1
+                    continue
+                name_usage = usage(quote, event.visibility)
             if (not quote or not value or quote not in event.text or value not in quote
-                    or not assertion_clause(event.text, quote)
+                    or not (named or assertion_clause(event.text, quote))
                     or (FUTURE.search(quote) and update["valid_from"] is None)
                     or not PREDICATES[update["attribute"]].search(quote)
-                    or (re.search(r"不|别|无|只|才|only|not|don.t", quote, re.I)
+                    or (not named and re.search(r"不|别|无|只|才|only|not|don.t", quote, re.I)
                         and not re.search(r"不|别|无|只|才|only|not|don.t", value, re.I))):
                 rejected += 1
                 continue
@@ -207,16 +250,29 @@ class PersonalFacts:
                     continue
                 # Preserve when, whose preference, and under what conditions it applies.
                 value = quote
-            changed = CHANGE.search(quote) or (update["attribute"] == "conversation_preference"
+            changed = CHANGE.search(quote) or named and re.search(r"以后|今后|改成|改为|换成|现在", quote) or (update["attribute"] == "conversation_preference"
                         and re.search(r"现在(?:更)?希望|改主意|以后更希望", quote))
+            if named and changed and not supersedes:
+                previous_names = [r["id"] for r in current if r["attribute"] == "preferred_name"
+                                  and (":" not in r["value_key"] or r["value_key"].startswith(
+                                      fact_index.key(store, name_usage) + ":"))]
+                if len(previous_names) <= 20 and all(k in prior for k in previous_names):
+                    supersedes = previous_names
             if (supersedes and not changed) or any(
                     key not in prior or prior[key]["data"]["fact"]["attribute"] != update["attribute"]
                     for key in supersedes):
                 rejected += 1
                 continue
-            if not supersedes and update["valid_from"] is None and any(
-                    row["attribute"] == update["attribute"] and row["value_key"] == fact_index.value_key(store, update["attribute"], value)
-                    for row in current):
+            if name_usage and any(usage(prior[k]["data"]["fact"]["quote"], event.visibility) != name_usage
+                                  for k in supersedes):
+                rejected += 1
+                continue
+            matching = [r for r in current if r["attribute"] == update["attribute"]
+                        and r["value_key"] in (fact_index.value_key(store, update["attribute"], value),
+                                              fact_index.value_key(store, update["attribute"], value, name_usage))]
+            if not supersedes and update["valid_from"] is None and matching and (
+                    update["attribute"] != "preferred_name" or any(
+                        self.read(h, register=False)["data"]["fact"]["value"] == value for h in matching)):
                 continue
             effective = event.occurred_at
             if update["valid_from"] is not None:
@@ -246,6 +302,8 @@ class PersonalFacts:
             fact = {"actor": event.actor.key, "account": event.account, "conversation": event.thread,
                     "attribute": update["attribute"], "value": value, "quote": quote,
                     "valid_from": date.astimezone(timezone.utc).isoformat(), "supersedes": supersedes}
+            if name_usage:
+                fact["name_usage"] = name_usage
             store.write("memories", {"schema_version": 1, "id": identifier, "kind": "user_preference",
                 "content": quote, "confidence": "explicit", "tags": ["personal_fact"], "locked": False,
                 "fact": fact, "source": {"type": "interaction", "recorded_at": event.occurred_at,

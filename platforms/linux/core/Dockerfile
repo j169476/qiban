@@ -10,5 +10,5 @@ COPY platforms/linux/core/requirements.txt /opt/qiban/core-requirements.txt
 RUN /opt/core-venv/bin/pip install --no-cache-dir -r /opt/qiban/core-requirements.txt
 COPY src/companion_core/*.py src/companion_core/*.json /opt/qiban/companion_core/
 COPY src/companion_core/sql/*.sql /opt/qiban/companion_core/sql/
-COPY platforms/linux/core/core_init.py platforms/linux/core/core_control.py platforms/linux/core/dialogue_service.py platforms/linux/core/dialogue_store.py /opt/qiban/
+COPY platforms/linux/core/core_init.py platforms/linux/core/core_control.py platforms/linux/core/dialogue_service.py platforms/linux/core/dialogue_store.py platforms/linux/core/local_role_model.py /opt/qiban/
 ENTRYPOINT ["/opt/core-venv/bin/python", "/opt/qiban/core_init.py"]

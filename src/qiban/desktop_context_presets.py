@@ -31,7 +31,7 @@ def read(store, identifier, db=None):
     preset = store.state(key(identifier), db=db)
     if preset is None:
         raise AssistantError("workspace_preset", "找不到这个方案")
-    return preset
+    return {**preset, "config": workspace.pipeline.upgrade(preset["config"])}
 
 
 def listing(store, after):
@@ -47,6 +47,7 @@ def listing(store, after):
 
 
 def save(store, db, args):
+    args = {**args, "config": workspace.pipeline.upgrade(args["config"])}
     preset_key = key(args["id"])
     name = args["name"]
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80 or not name.strip().isprintable():
@@ -55,8 +56,8 @@ def save(store, db, args):
     if args["revision"] != (prior["revision"] if prior else None):
         raise AssistantError("edit_conflict", "方案已变更，请重新读取")
     name = name.strip()
-    if prior and prior["name"] == name and prior["config"] == args["config"]:
-        return prior
+    if prior and prior["name"] == name and workspace.pipeline.upgrade(prior["config"]) == args["config"]:
+        return {**prior, "config": args["config"]}
     preset = {"id": args["id"], "name": name, "config": args["config"], "revision": uuid4().hex}
     store.set_state(preset_key, preset, db)
     return preset

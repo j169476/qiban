@@ -7,6 +7,16 @@ from companion_core.schema import obj
 from companion_core.structured_output import restore_optional, strict_schema
 
 
+def test_concrete_empty_material_on_wire_and_legacy_omission_in_domain():
+    domain = obj({"default": {"type": "array", "items": {"type":"string"}, "default": []}}, required=[])
+    wire = strict_schema(domain)
+    validate({}, domain)
+    validate({"default": []}, wire)
+    with pytest.raises(ValidationError):
+        validate({"default": None}, wire)
+    assert "default" not in wire["properties"]["default"]
+
+
 def test_optional_fields_are_required_nullable_only_on_the_wire():
     schema = obj({"required": {"type": "string"}, "optional": {"type": "array", "uniqueItems": True,
                   "items": obj({"x": {"type": "string"}, "y": {"type": "integer"}}, required=["x"])},

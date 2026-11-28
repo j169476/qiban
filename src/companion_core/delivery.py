@@ -8,6 +8,9 @@ TEMPORARY = {
     "interval", "quota_exhausted", "reply_loop_limit", "model_quota", "outside_hours",
     "before_send_cancelled", "core_before_send_cancelled", "policy_changed", "context_changed",
     "run_suspended", "not_running", "stale_generation", "chat_archived", "duration_complete",
+    "desktop_window_obscured", "desktop_focus_changed", "desktop_editor_not_focused",
+    "desktop_existing_draft", "desktop_draft_changed", "desktop_busy", "desktop_clipboard_busy",
+    "bridge_chat_not_identified",
 }
 MAX_AGE = timedelta(days=3)
 MAX_DEFERRALS = 5

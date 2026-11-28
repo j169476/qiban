@@ -381,6 +381,8 @@ class DesktopManagement:
             })
             if op == 'model.configure' and 'ultrafast' in args:
                 fields[op] = fields[op] | {'ultrafast'}
+            if op == 'context.preview_config' and 'mode' in args:
+                fields[op] = fields[op] | {'mode'}
             if not isinstance(op,str) or op not in fields or set(args)!=fields[op]:
                 raise AssistantError('management_operation','未知管理操作或参数')
             if op.startswith('config.') and (not isinstance(args['kind'],str) or
@@ -434,7 +436,8 @@ class DesktopManagement:
                         else:
                             result = self._operation(request,op,args)
                             self.store.set_state(key,{'fingerprint':fingerprint,'result':result},db)
-                    if op == 'audience.save' and not prior and result['scope']['platform']=='wechat' and self.runtime:
+                    if (op == 'audience.save' and not prior and result['scope']['platform']=='wechat'
+                            and self.runtime and self.wechat_resources is not None):
                         from .desktop_wechat import adapter
                         self.runtime.configure_platform("wechat",adapter(self.store,self.installation,self.wechat_resources))
                     if op == 'group_modes.save' and not prior and args['platform']=='qq' and self.runtime and self.qq:
@@ -526,6 +529,8 @@ class DesktopManagement:
                         self.runtime.scheduler.wake('local')
                 self.room.sessions.request(token,'role')
                 return result
+        if op.startswith('wechat.') and self.wechat_resources is None:
+            raise AssistantError('platform_unavailable', '个人微信收发请在 Ubuntu 桌面使用 qiban-bridges。')
         if op in ('wechat.targets.saved','wechat.targets.save'):
             import asyncio
 

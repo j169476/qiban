@@ -9,22 +9,32 @@ from .contracts import stable_key
 from .errors import AssistantError
 from .schema import obj
 
-CONTINUATION = obj(
-    {
-        "matter": {"type": ["string", "null"]},
-        "next": {"enum": ["wait", "alarm", "end", "stop", "more_contacts"]},
-        "wake_at": {"type": ["string", "null"]},
-        "note": {"type": ["string", "null"], "maxLength": 160},
-    },
-    required=["matter", "next", "wake_at"],
-)
-GUIDANCE = (
-    "message.reply 是普通聊天。给当前会话可直接写正文，选其他可见会话时只填写 targets，"
-    "系统会按每个收件会话可见的材料分别撰写正文。contacts 给出本轮可用的会话。"
-    "continuation 可选择等新消息、定时叫醒自己、看下一页会话或结束。"
-    "处于 waiting 中的已有事项可以用它的 id 继续；无关的事情单独处理。"
-    "alarm 的 wake_at 是带时区的未来时间。响铃后自行决定做什么。end 是完成，stop 是取消。"
-)
+
+def continuation_schema(waiting=(), *, more=False, timers_only=False):
+    """A wake already owns its matter. Inbound choices can resume only listed items."""
+    moves = ["alarm", "end", "stop"] if timers_only else ["wait", "alarm", "end", "stop"]
+    if more:
+        moves.append("more_contacts")
+    fields = {"next": {"enum": moves}, "wake_at": {"type": ["string", "null"]}}
+    if waiting:
+        choices = [row["id"] for row in waiting]
+        fields["matter"] = {"enum": choices if timers_only else [None, *choices]}
+    required = list(fields) if timers_only else ["next", "wake_at"]
+    if not timers_only:
+        fields["note"] = {"type": ["string", "null"], "maxLength": 160}
+    return obj(fields, required)
+
+
+def contact_roots(store, event):
+    with store.db() as db:
+        return [
+            "event/" + row[0]
+            for row in db.execute(
+                "SELECT id FROM core_events WHERE deleted=0 AND actor=? AND conversation=? "
+                "ORDER BY occurred DESC,id LIMIT 12",
+                (event.actor.key, event.thread),
+            )
+        ]
 
 
 def destinations(core, event, cores, after=""):
@@ -33,16 +43,7 @@ def destinations(core, event, cores, after=""):
     contacts, cursor = matters.candidates(cores, core.store, after)
     choices, pins = [], []
     for key, (target, _) in contacts.items():
-        with core.store.db() as db:
-            roots = [
-                "event/" + r[0]
-                for r in db.execute(
-                    "SELECT id FROM core_events WHERE deleted=0 AND actor=? AND conversation=? "
-                    "ORDER BY occurred DESC,id LIMIT 12",
-                    (target.actor.key, target.thread),
-                )
-            ]
-        known, dependencies = privacy.project(core.store, event, roots, limit=2)
+        known, dependencies = privacy.project(core.store, event, contact_roots(core.store, target), limit=2)
         for fragment in known:
             fragment["text"] = fragment["text"][:120]
         pins.extend(dependencies)
@@ -77,19 +78,14 @@ def destination_key(event):
     return event.thread
 
 
-def target_args(contacts):
-    ids = list(contacts)
-    return obj(
-        {
-            "targets": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": len(ids),
-                "items": {"enum": ids},
-                "uniqueItems": True,
-            }
-        }
-    )
+def target_choices(contacts, *, minimum):
+    """Each selected recipient can carry its own optional intent and source references."""
+    item = obj({
+        "recipient": {"enum": list(contacts)},
+        "move": {"enum": ["question", "statement", "reaction", "invitation", "mixed", "open"]},
+        "focus": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 31}, "maxItems": 5},
+    }, required=["recipient"])
+    return {"type": "array", "minItems": minimum, "maxItems": len(contacts), "items": item}
 
 
 def capabilities(offered, contacts):
@@ -99,7 +95,7 @@ def capabilities(offered, contacts):
         replace(
             cap,
             description=cap.description + "。也可选择可见会话 targets，由该收件范围生成正文。",
-            parameters={"anyOf": [cap.parameters, target_args(contacts)]},
+            parameters={"anyOf": [cap.parameters, obj({"targets": target_choices(contacts, minimum=1)})]},
         )
         if cap.name == "message.reply"
         else cap
@@ -130,12 +126,16 @@ def memo(store, event, proof, control):
     }
 
 
-def set_plan(body, targets, contacts, control, cursor, now, *, timer=False, note=None):
+def set_plan(
+    body, targets, contacts, control, cursor, now, *, timer=False, note=None, extracts=(),
+    bindings=None,
+):
     body["round"] += 1
     body["new_input"] = False
     seen = set()
     body["steps"] = []
-    for target in targets:
+    for choice in targets:
+        target = choice["recipient"]
         if target not in contacts:
             continue
         event, basis = contacts[target]
@@ -143,10 +143,14 @@ def set_plan(body, targets, contacts, control, cursor, now, *, timer=False, note
         if key in seen:
             continue
         seen.add(key)
+        focus = [extracts[i] for i in dict.fromkeys(choice.get("focus", ())) if 0 <= i < len(extracts)]
         body["steps"].append(
             {
                 "target": target,
                 "basis": basis,
+                "move": choice.get("move", "open"),
+                "focus": focus,
+                "focus_refs": [bindings[q] for q in focus if bindings and q in bindings],
                 "id": stable_key(
                     "role-chat",
                     body["origin"],
@@ -191,7 +195,21 @@ def set_plan(body, targets, contacts, control, cursor, now, *, timer=False, note
     )
 
 
-def commit(core, event, version, targets, control, contacts, cursor, waiting, db, sources, proof):
+def commit(
+    core,
+    event,
+    version,
+    targets,
+    control,
+    contacts,
+    cursor,
+    waiting,
+    db,
+    sources,
+    proof,
+    excerpts=None,
+    visible_history=(),
+):
     store = core.store
     previous = control and control.get("matter")
     if not targets and not previous and (not control or control["next"] in {"end", "stop"}):
@@ -245,6 +263,9 @@ def commit(core, event, version, targets, control, contacts, cursor, waiting, db
     for source, revision in sources:
         if not any(ref["event"] == source.id and ref["version"] == revision for ref in body["sources"]):
             body["sources"].append(matters.evidence(source, revision, source.text[:200]))
+    from .matter_material import capture
+
+    bindings = capture(store, body, sources, excerpts, proof, visible_history)
     body["idle_wakes"] = 0
     body["failures"] = 0
     note = memo(store, event, proof, control)
@@ -254,7 +275,17 @@ def commit(core, event, version, targets, control, contacts, cursor, waiting, db
         from uuid import uuid4
 
         pending = deepcopy(body)
-        set_plan(pending, targets, contacts, control, cursor, now, note=note)
+        set_plan(
+            pending,
+            targets,
+            contacts,
+            control,
+            cursor,
+            now,
+            note=note,
+            extracts=excerpts or (),
+            bindings=bindings,
+        )
         body["pending_plan"] = {
             key: pending.get(key)
             for key in (
@@ -275,7 +306,17 @@ def commit(core, event, version, targets, control, contacts, cursor, waiting, db
             (matters.pack(store, row["id"], body), uuid4().hex, row["id"]),
         )
     else:
-        set_plan(body, targets, contacts, control, cursor, now, note=note)
+        set_plan(
+            body,
+            targets,
+            contacts,
+            control,
+            cursor,
+            now,
+            note=note,
+            extracts=excerpts or (),
+            bindings=bindings,
+        )
         matters.advance(store, row, body, now, db)
     matters.retain(store, db, row["id"], body)
     store.set_state(receipt, row["id"], db)

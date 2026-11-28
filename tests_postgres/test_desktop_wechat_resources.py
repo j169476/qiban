@@ -239,37 +239,18 @@ def test_preexisting_registration_keeps_its_collector_and_history(service, tmp_p
     assert selection(store, install)["selected"] == login
     assert selected_collector(store, install) == collector_account(install)
     service.wechat_detected = {service.session_id: ("wxid_other",)}
-    assert call(service, "wechat.select", {"login":"wxid_other","expected":0})["ok"]
-    assert call(service, "wechat.select", {"login":login,"expected":1})["ok"]
+    assert call(service, "wechat.select", {"login":"wxid_other","expected":0})["error"] == "platform_unavailable"
+    assert selection(store, install)["selected"] == login
     assert store.state(enrollment_key(install)) == state
     assert selected_collector(store, install) == collector_account(install)
 
 
-async def test_switch_after_reply_generation_before_native_submission(service):
-    from tests_postgres.test_wechat_module import compose
-    from tests_postgres.test_wechat_role import enqueue
-    from tests_wechat.test_receiver import row
-
+def test_windows_without_wechat_runtime_does_not_start_account_selection(service):
     service.wechat_detected = {service.session_id: ("one", "two")}
-    assert call(service, "wechat.select", {"login": "one", "expected": 0})["ok"]
-    env = await compose(service.store)
-    runtime = DesktopRuntime(service, "switch-at-submit", model=env.model)
-    runtime.cores["wechat"] = env.core
-    changed = []
-    async def switch_at_last_check(request):
-        changed.append(call(service, "wechat.select", {"login": "two", "expected": 1})["ok"])
-    env.driver.verify_membership = switch_at_last_check
-    try:
-        env.core.start()
-        enqueue(env, row(1))
-        event, = await env.adapter.collect_once()
-        result = await env.core.handle(event)
-        assert changed == [True] and len(env.model.calls) == 1
-        assert env.driver.sent == [] and result["action"]["status"] != "succeeded"
-        assert service.store.state("core-run:wechat")["status"] == "paused"
-    finally:
-        await env.adapter.close()
-        runtime.close()
+    before = service.store.state("core-run:wechat")
+    for login in ("one", "two"):
+        assert call(service, "wechat.select", {"login": login, "expected": 0})["error"] == "platform_unavailable"
+    assert service.store.state("core-run:wechat") == before
 
 
 def test_first_setup_detection_is_manual_and_requires_unlocked_management(service, monkeypatch):
@@ -281,12 +262,11 @@ def test_first_setup_detection_is_manual_and_requires_unlocked_management(servic
 
     monkeypatch.setattr("qiban.desktop_wechat.detect_accounts", detect)
     assert call(service, "audience.status", {"platform": "wechat"})["ok"] and not scans
-    assert call(service, "wechat.accounts")["result"] == {"accounts": ["synthetic"],
-           "profiles": {"accounts": [], "revision": 0, "selected": None}}
+    assert call(service, "wechat.accounts")["error"] == "platform_unavailable"
     assert call(service, "lock.enable", {"password": "Synthetic-Password-123"})["ok"]
     assert call(service, "session.lock")["ok"]
     assert call(service, "wechat.accounts")["error"] == "desktop_locked"
-    assert len(scans) == 1
+    assert not scans
 
 
 @pytest.mark.parametrize("group", [False,True], ids=["readded-friend","rejoined-group"])
@@ -424,4 +404,4 @@ def test_account_details_require_current_detection_and_discard_late_metadata(ser
 
 def test_account_details_cannot_read_an_undetected_account(service):
     service.wechat_detected = {service.session_id: ('one',)}
-    assert call(service, 'wechat.account_details', {'login': 'other'})['error'] == 'wechat_account_unknown'
+    assert call(service, 'wechat.account_details', {'login': 'other'})['error'] == 'platform_unavailable'

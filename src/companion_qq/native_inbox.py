@@ -183,7 +183,11 @@ class NativeInbox:
                 if ReplyAuthorizations(self.store).version(self.module.scope(event), db=db) is None:
                     continue
                 if previous is None:
-                    require(not events.ingest(self.store, event)["changed"], "qq_event_conflict")
+                    receipt = events.ingest(self.store, event)
+                    require(not receipt["changed"], "qq_event_conflict")
+                    if event.visibility == "group":
+                        from .address_references import bind
+                        bind(self.store,db,packet["messages"][offset],identity,event,receipt["version"])
                 elif not db.execute("SELECT 1 FROM core_events WHERE id=? AND deleted=0", (event.id,)).fetchone():
                     continue
                 if not self.module.merged.retired(event, db):

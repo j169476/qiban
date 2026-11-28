@@ -1,7 +1,7 @@
 param([string]$OutputDirectory, [switch]$ManagedApplication, [switch]$SubscriptionValidation)
 $ErrorActionPreference='Stop'
 $projectRoot=Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
-$packageCache=Join-Path $projectRoot '.dev/refactor-r0/desktop/nuget'
+$packageCache=if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $projectRoot '.dev/refactor-r0/desktop/nuget' }
 $output=if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $projectRoot '.dev/refactor-r0/desktop/portable' }
 $recorder=Join-Path $PSScriptRoot 'build_desktop_sources.py'
 # Prefer an explicit interpreter, then the project environment, then PATH: no personal path.

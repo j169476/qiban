@@ -85,7 +85,7 @@ def test_siwc_validation_hands_every_platform_one_owned_model(monkeypatch):
     slots = storage_worker.desktop_models(broker, 'siwc-validation')
     model = slots['model']
     assert set(slots) == {'model', 'room_model'} and isinstance(model, DesktopModel)
-    assert model.broker is broker and model.executable == EXECUTABLE
+    assert model.broker is broker and model.executable is None
     assert slots['room_model'] is model
     runtime = assembled(slots, broker)
     for platform in DESKTOP_PLATFORMS:
@@ -133,31 +133,25 @@ def test_plain_codex_route_injects_no_model_and_never_locates_an_executable(monk
     assert broker.reads == 0 and runtime.model_ready() is False
 
 
-def test_missing_executable_assembles_empty_slots_instead_of_failing_the_worker(monkeypatch):
+def test_missing_executable_allows_authorized_platform_start(monkeypatch):
     def missing():
-        raise AssistantError('model_unavailable', '未找到 Codex，请安装后重新检查')
+        pytest.fail("Starting a role unexpectedly searched for the CLI")
 
     monkeypatch.setattr(desktop_codex, 'executable', missing)
     broker = Broker()
-    # Returning here is what keeps the store, local management and recovery serving; only
-    # the platform admission gate refuses to launch work it cannot execute.
     slots = storage_worker.desktop_models(broker, 'siwc-validation')
-    assert slots == {'model': None, 'room_model': None}
     runtime = assembled(slots, broker)
     for platform in DESKTOP_PLATFORMS:
-        assert runtime.platform_model(platform) is None
-        assert runtime.model_ready(platform) is False
-        with pytest.raises(AssistantError) as error:
-            runtime.start(platform)
-        assert error.value.code == 'model_unavailable'
-        assert runtime.cores[platform].started == []
+        assert runtime.platform_model(platform) is slots["model"]
+        assert runtime.model_ready(platform) is True
+        assert runtime.start(platform)["started"]
 
 
 def test_other_assembly_failures_still_abort_the_worker(monkeypatch):
-    def broken():
+    def broken(broker):
         raise AssistantError('storage_config', 'synthetic assembly failure')
 
-    monkeypatch.setattr(desktop_codex, 'executable', broken)
+    monkeypatch.setattr("qiban.desktop_model.DesktopModel", broken)
     with pytest.raises(AssistantError) as error:
         storage_worker.desktop_models(Broker(), 'siwc-validation')
     assert error.value.code == 'storage_config'

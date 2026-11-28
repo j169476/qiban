@@ -6,7 +6,6 @@ select a local file, process command, login scope, or privileged protocol method
 from __future__ import annotations
 
 import asyncio
-import io
 import json
 import os
 import queue
@@ -18,12 +17,12 @@ from pathlib import Path
 
 from jsonschema import ValidationError
 from jsonschema import validate as validate_json
-from PIL import Image
 
 from companion_core.errors import AssistantError
 from companion_core.observability import current_stage
 from companion_core.reply_timing import first_model_delta, model_part, model_turn, timed
 from companion_core.reply_timing import span as timing_span
+from companion_core.role_wire import sanitized_images
 
 from . import __version__
 from .isolation import DISABLED_FEATURES, IsolatedJob, login_params, model_settings
@@ -252,25 +251,11 @@ class RpcProcess:
 
 
 def copy_inputs(job, images):
-    if len(images) > 12:
-        raise AssistantError("model_input_size", "本轮图片超过上限")
     result = []
-    for index, source in enumerate(images):
-        try:
-            path = io.BytesIO(source) if isinstance(source, bytes) else Path(source)
-            if (len(source) > 20_000_000 if isinstance(source, bytes) else
-                    path.is_symlink() or path.stat().st_size > 20_000_000):
-                raise ValueError()
-            # Decode and re-encode to remove metadata, embedded unrelated content
-            # and original paths. The caller, never model text, chooses this file.
-            with Image.open(path) as picture:
-                if picture.width * picture.height > 25_000_000:
-                    raise ValueError()
-                target = job.work / f"input-{index}.png"
-                picture.convert("RGBA" if "A" in picture.getbands() else "RGB").save(target)
-            result.append({"type": "localImage", "path": str(target)})
-        except (OSError, ValueError, Image.DecompressionBombError):
-            raise AssistantError("model_image", "提供的图片无法安全加载") from None
+    for index, data in enumerate(sanitized_images(images)):
+        target = job.work / f"input-{index}.png"
+        target.write_bytes(data)
+        result.append({"type": "localImage", "path": str(target)})
     return result
 
 
@@ -414,7 +399,7 @@ async def generate(instructions, context, output_schema, images=(), *, native=No
                 plan_provider.verify(configuration.get('config', {}), model, reasoning_effort)
             value = await client.call("thread/start", {
                 "cwd": str(job.work), "ephemeral": True, "approvalPolicy": "never", "sandbox": "read-only",
-                "developerInstructions": instructions, "environments": [], "selectedCapabilityRoots": [],
+                "baseInstructions": instructions, "developerInstructions": "", "environments": [], "selectedCapabilityRoots": [],
             }, evidence.update)
             evidence.thread_id = value["thread"]["id"]
             evidence.trace["thread_id"] = evidence.thread_id

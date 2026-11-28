@@ -150,6 +150,34 @@ def store_facts(store, db, row, cursor, current, answer, event, policy, context_
             subject = base["actor"] if evidence == "self" else "unconfirmed"
         occasion = fact.get("occasion") or ""
         audience = {}
+        if event and row["resource"] == "event/" + event.id:
+            from .address_names import direct_use, local_names, self_names, usage
+            value = fact["value"]
+            if (fact["category"] == "name" and any(name == value for name in local_names(event))):
+                audience["address_local"] = True
+            own = dict(self_names(event.text, event.visibility))
+            direct = direct_use(store,event,db,row["source_version"]) if (
+                evidence == "natural" and fact["subject"] == "other" and fact["category"] == "name") else None
+            if (direct and fact["category"] == "name" and direct[1] == value
+                    and value in fact["quote"]):
+                subject = direct[0]
+                audience["address_subject"] = subject
+                if direct[3]:
+                    audience["address_pins"] = direct[3]
+                if direct[2]:
+                    audience["dependencies"] = [*context_pins,*direct[2]]
+                    db.executemany("INSERT INTO privacy_review_sources VALUES(?,?) ON CONFLICT DO NOTHING",
+                                   [(row["resource"],key) for key,_ in direct[2]])
+            elif own and (fact["category"] == "name" and evidence == "self" and fact["subject"] == "speaker"
+                          or fact["category"] == "ordinary" and evidence == "general"
+                          and current.startswith(("大家平时叫我", "我的昵称是", "我的网名是"))):
+                for label, clause in own.items():
+                    typed_name = fact["category"] == "name" and label == value and label in fact["quote"]
+                    if (typed_name and (clause in fact["quote"] or fact["quote"] in clause)
+                            or fact["category"] == "ordinary" and clause in fact["quote"]):
+                        audience.update(address_subject=event.actor.key, address_value=label,
+                                        address_explicit=usage(clause, event.visibility) == "group")
+                        break
         if evidence == "invitation" and event and occasion and occasion in current:
             mentioned = event.metadata.get(event.platform, {}).get("addressed_members", [])
             audience = {
@@ -162,8 +190,7 @@ def store_facts(store, db, row, cursor, current, answer, event, policy, context_
             db,
             row,
             (cursor, idx),
-            **base,
-            **audience,
+            **(base | audience),
             text=fact["quote"],
             value=fact["value"],
             category=fact["category"],

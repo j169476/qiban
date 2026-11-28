@@ -56,8 +56,6 @@ def _save(store, credential):
 
 
 async def login(store):
-    from bilibili_api import user
-
     original = store.read("manifest")
     async with httpx.AsyncClient(headers=HEADERS, timeout=15, follow_redirects=False) as client:
         flow = WebQrLogin(client)
@@ -80,8 +78,15 @@ async def login(store):
         except TimeoutError:
             raise AssistantError("login_timeout", "登录等待超时，请重新运行 login") from None
         credential = flow.get_credential()
-    validate_credential(credential, "login_credentials_incomplete")
     print("扫码已确认，正在验证账号…", flush=True)
+    return await bind_verified(store, credential, original["version"])
+
+
+async def bind_verified(store, credential, expected_version):
+    """Commit a completed native login to the project keyring after checking its actual UID."""
+    from bilibili_api import user
+
+    validate_credential(credential, "login_credentials_incomplete")
     try:
         info = await asyncio.wait_for(user.get_self_info(credential), 20)
     except Exception as exc:
@@ -89,7 +94,7 @@ async def login(store):
         status = getattr(exc, "status", None)
         detail = f"（HTTP {status}）" if type(status) is int else ""
         raise AssistantError(
-            "login_verification_failed", f"已取得扫码凭证，但账号验证失败{detail}；未保存，请稍后重新运行 login"
+            "login_verification_failed", f"已取得登录凭证，账号验证失败{detail}；未保存，请稍后重新运行 login"
         ) from None
     if (
         not isinstance(info, dict)
@@ -100,12 +105,12 @@ async def login(store):
         raise AssistantError("login_verification_failed", "账号验证响应不完整；未保存，请稍后重新运行 login")
     uid = str(info["mid"])
     if credential.dedeuserid and credential.dedeuserid != uid:
-        raise AssistantError("login_account_mismatch", "扫码凭证与验证账号不一致；未保存，请重新运行 login")
+        raise AssistantError("login_account_mismatch", "登录凭证与验证账号不一致；未保存，请重新运行 login")
     credential.dedeuserid = uid
     async with credential_lock(store):
         with store.lock:
             current = store.read("manifest")
-            if current["version"] != original["version"]:
+            if current["version"] != expected_version:
                 raise AssistantError("account_changed", "登录过程中账号配置被修改，请重新登录")
             _save(store, credential)
             current["data"]["account_uid"] = uid

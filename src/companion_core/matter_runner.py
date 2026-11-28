@@ -3,7 +3,9 @@
 from dataclasses import asdict
 from uuid import uuid4
 
-from . import privacy, role_actions
+from jsonschema import Draft202012Validator
+
+from . import context_workspace, matter_speakers, privacy, reply_pipeline, role_actions
 from . import role_matters as matters
 from .contracts import ActionResult, stable_key
 from .errors import AssistantError
@@ -11,32 +13,33 @@ from .governance import GovernedContext
 from .schema import obj
 
 
-async def decide(core, prompt, material, schema, guard):
-    from . import context_workspace
-    from .context_budget import pack
-
-    pinned = context_workspace.revision(core.store)
+def prepare(core, pinned, stage, material, schema):
     settings = context_workspace.policy(core.store.read("companion")["data"], pinned)
-    prepared, _ = pack(material, settings, prompt, schema)
+    return reply_pipeline.prepare(pinned["config"], stage, material, schema, settings)[:2]
+
+
+async def decide(core, pinned, stage, material, schema, guard, *, packet=None):
+    from .observability import stage as observe
+    prompt, prepared = packet if packet is not None else prepare(core, pinned, stage, material, schema)
 
     def checked():
         guard()
         if context_workspace.revision(core.store)["version"] != pinned["version"]:
             raise AssistantError("context_changed", "模型资料方案已变化")
 
-    return await core.model(prompt, prepared, schema, guard=checked, reserve_for_replies=1)
+    with observe("reply." + stage):
+        return await core.model(prompt, prepared, schema, guard=checked, reserve_for_replies=1)
 
 
 REPLY = obj({"send": {"type": "boolean"}, "text": {"type": "string", "maxLength": 300}})
-WAKE_PROMPT = (
-    "你被唤醒了。按人物卡和可见材料选择普通聊天的目标，也可以等待、设下一次闹钟、"
-    "翻到下一页或结束。targets 仅填 contacts 中的 id，wake_at 使用带时区的未来时间。"
-)
-TEXT_PROMPT = (
-    "为当前唯一的收件会话决定是否发一条普通消息，自行选择内容和语气。"
-    "人物卡用于语气；称呼和个人事实须有本会话或 provided 中适用的来源。不得猜测私下谈话或身份。"
-    "群内内容须适合全群。没有合适的话要说时返回 send=false。"
-)
+PURPOSE = obj({"purpose": {"type": "string", "maxLength": 240}})
+
+def wake_schema(contacts, *, more=False):
+    fields = {}
+    if contacts:
+        fields["targets"] = role_actions.target_choices(contacts, minimum=0)
+    fields["continuation"] = role_actions.continuation_schema(more=more)
+    return obj(fields)
 
 
 def materials(core, event, body):
@@ -74,6 +77,11 @@ def materials(core, event, body):
         records.extend(values)
         access.fragment_pins.extend(pins)
     persona = access.persona_context()
+    from .matter_material import project
+
+    working, check_working = project(store, event, body)
+    if working.records:
+        persona["matter_material"] = working.records
     # A configured relationship describes the role. Its owner's identifying fields are not
     # evidence for addressing someone else. A reviewed name can still enter through records.
     card = persona.get("persona", {})
@@ -109,12 +117,56 @@ def materials(core, event, body):
 
     def check():
         access.check()
+        check_working()
         privacy.check_projection(store, event, pins)
         if signature != access.conversation_signature(target["account"], tid):
             raise AssistantError("context_changed", "目标会话有新进展")
 
     check()
-    return records, persona, check, access
+    return records, persona, check, access, working
+
+
+def delivery_context(store, event, body, step, working):
+    recipient = step["target"]
+    # Only reviewed, socially visible recipient evidence enters this small brief.
+    # Never use an incidental name from the originating conversation to label a target.
+    values, pins = privacy.project(store, event, role_actions.contact_roots(store, event), limit=8)
+    anchors = []
+    anchor_pins = []
+    with store.db() as db:
+        for value, pin in zip(values, pins):
+            if value["category"] not in {"ordinary", "name"}:
+                continue
+            row = db.execute("SELECT * FROM privacy_slices WHERE id=? AND version=?", pin).fetchone()
+            if row and privacy.level(store, row, privacy.unpack(store, row)) == "social":
+                anchors.append(value["text"][:120])
+                anchor_pins.append(pin)
+            if len(anchors) == 2:
+                break
+    grounded = {i for key in step.get("focus_refs", ()) for i in working.positions.get(key, ())}
+    focus = [
+        i
+        for i, row in enumerate(working.records)
+        if i in grounded or any(
+            phrase and (phrase in row["text"] or row["text"] in phrase) for phrase in step.get("focus", ())
+        )
+    ]
+    prompts = body.get("prompts", {})
+    return {
+        "recipient": {
+            "id": recipient,
+            "platform": event.platform,
+            "audience": event.visibility,
+            "origin": recipient == body["origin"],
+            "latest_speaker": recipient == body["sources"][-1]["contact"],
+            "origin_conversation": event.thread == body["sources"][0]["thread"],
+            "previously_contacted": recipient in prompts
+            or any(item.get("conversation") == event.thread for item in prompts.values()),
+            "known_context": anchors,
+        },
+        "move": step.get("move", "open"),
+        "focus": focus,
+    }, anchor_pins
 
 
 def _check_relationship(store, event, expected):
@@ -124,12 +176,15 @@ def _check_relationship(store, event, expected):
         raise AssistantError("context_changed", "收件会话的身份关联已改变")
 
 
-async def tick(core, adapter, cores):
+async def tick(core, adapter, cores, *, combine_recipients=False):
     store = core.store
     run = core.guard()
     if run["read_only"] or run.get("reply_test"):
         return
-    claimed = matters.claim(core, adapter.platform, adapter.account)
+    pinned = context_workspace.revision(store)
+    if not reply_pipeline.enabled(pinned["config"], "tools"):
+        return
+    claimed = matters.claim(core, adapter.platform, adapter.account, pinned["config"])
     if not claimed:
         return
     identifier, attempt, version, body = claimed
@@ -150,7 +205,7 @@ async def tick(core, adapter, cores):
         if not body["steps"] or body["new_input"]:
             latest = matters.latest(store, body["sources"][-1])
             planner, _, _, _ = matters.resolve(cores, store, matters.contact_id(latest), outbound=False)
-            records, persona, scope_check, planner_access = materials(planner, latest, body)
+            records, persona, scope_check, planner_access, _ = materials(planner, latest, body)
             contacts, cursor, choices, pins = role_actions.destinations(
                 planner, latest, cores, body.get("after_contact", "")
             )
@@ -166,14 +221,8 @@ async def tick(core, adapter, cores):
                 scope_check()
                 privacy.check_projection(store, latest, pins)
 
-            targets_schema = (
-                role_actions.target_args(contacts)["properties"]["targets"] | {"minItems": 0}
-                if contacts
-                else {"type": "array", "items": {"type": "string"}, "maxItems": 0}
-            )
             plan = await decide(
-                planner,
-                WAKE_PROMPT,
+                planner, pinned, "wake",
                 dict(
                     **persona,
                     provided=records,
@@ -181,10 +230,11 @@ async def tick(core, adapter, cores):
                     more_contacts=bool(cursor),
                     origin=body["origin"],
                     own_note=own_note,
+                    audience=latest.visibility,
                     previous_result=body.get("last_result"),
                     now=core.clock().isoformat(),
                 ),
-                obj({"targets": targets_schema, "continuation": role_actions.CONTINUATION}),
+                wake_schema(contacts, more=bool(cursor)),
                 guard=plan_guard,
             )
             with store.lock, store.db() as db:
@@ -193,13 +243,14 @@ async def tick(core, adapter, cores):
                 row = matters.owned(db, identifier, attempt, version, for_update=True)
                 role_actions.set_plan(
                     body,
-                    plan["targets"],
+                    plan.get("targets", []),
                     contacts,
                     plan["continuation"],
                     cursor,
                     now,
                     timer=bool(body.get("wake_at")) and not body["new_input"],
                     note=role_actions.memo(store, latest, planner_access.proof(), plan["continuation"]),
+                    extracts=[r["text"] for r in persona.get("matter_material", ())],
                 )
                 body["failures"] = 0
                 matters.advance(store, row, body, now, db)
@@ -209,7 +260,30 @@ async def tick(core, adapter, cores):
         if basis != step["basis"]:
             raise AssistantError("matter_scope", "收件会话许可已经改变")
         generation = sender.guard()["generation"]
-        records, persona, scope_check, access = materials(sender, event, body)
+        records, persona, scope_check, access, working = materials(sender, event, body)
+        address, address_pins = delivery_context(store, event, body, step, working)
+        persona.update(address)
+        access.fragment_pins.extend(address_pins)
+        named_records = [*working.records, *records]
+        if event.visibility == "private":
+            named_records.append({"speaker": step["target"]})
+        labels, name_pins, check_speakers = matter_speakers.projection(store, event, named_records, governed=access)
+        access.fragment_pins.extend(name_pins)
+        if labels:
+            access.freeze()
+            if event.visibility == "private" and step["target"] in labels:
+                # Preserve the stable target in the action and decorate only the model's audience brief.
+                label = labels[step["target"]]
+                persona["recipient"] = {**address["recipient"],
+                                       **(label if isinstance(label, dict) else {"address_name": label})}
+            if working.records:
+                persona["matter_material"] = matter_speakers.display(working.records, labels)
+            records = matter_speakers.display(records, labels)
+        working_snapshot = {
+            "working_sources": body.get("working_sources", []),
+            "working_fragments": body.get("working_fragments", []),
+            "evidence": working.footprint(),
+        }
 
         def send_guard():
             guard()
@@ -218,6 +292,9 @@ async def tick(core, adapter, cores):
             if anchor.id != event.id or current != basis:
                 raise AssistantError("context_changed", "收件会话已有新进展")
             scope_check()
+            if delivery_context(store, event, body, step, working) != (address, address_pins):
+                raise AssistantError("context_changed", "收件会话的可用依据已变化")
+            check_speakers()
 
         if event.visibility == "group":
             from .group_modes import initiative_slot
@@ -231,14 +308,49 @@ async def tick(core, adapter, cores):
                 if available > now:
                     matters.update(store, row, body, "ready", available, db=db)
                     return
+        legacy_key = stable_key("role-chat-purpose", step["id"], address, address_pins, working.signature, pinned["version"])
+        name_signature = matter_speakers.signature(labels, name_pins) if labels else None
+        purpose_key = stable_key(legacy_key, name_signature) if labels else legacy_key
+        cached = step.get("purpose", {})
+        needs_brief = (reply_pipeline.enabled(pinned["config"], "purpose") and body.get("form_purpose")
+                       and cached.get("signature") not in (legacy_key, purpose_key))
+        draft_material = dict(**persona, provided=records, audience=event.visibility)
+        combined = None
+        if needs_brief and combine_recipients and reply_pipeline.can_compose(pinned["config"], event.visibility):
+            try:
+                draft_material["now"] = sender.clock().isoformat()
+                combined = prepare(sender, pinned, "compose", draft_material, REPLY)
+            except AssistantError as error:
+                # Locally retry the original split when the combined fixed input cannot fit.
+                if error.code != "context_budget":
+                    raise
+        if needs_brief and combined is None:
+            # The portable generation receives only the source-bound working
+            # material. The previous model's draft and private inputs stay local.
+            material = {**address, "recipient":persona["recipient"], "matter_material": persona.get("matter_material", [])}
+            brief = await decide(sender, pinned, "purpose", material, PURPOSE, send_guard)
+            with store.lock, store.db() as db:
+                db.execute("BEGIN IMMEDIATE")
+                send_guard()
+                matters.owned(db, identifier, attempt, version, for_update=True)
+                step["purpose"] = {"text": privacy.mask(brief["purpose"]).strip(), "signature": purpose_key}
+                db.execute(
+                    "UPDATE role_matters SET body=? WHERE id=?",
+                    (matters.pack(store, identifier, body), identifier),
+                )
+        if step.get("purpose", {}).get("signature") in (legacy_key, purpose_key):
+            draft_material["purpose"] = step["purpose"]["text"]
+        if combined is None:
+            draft_material["now"] = sender.clock().isoformat()
+
         result = await decide(
-            sender,
-            TEXT_PROMPT,
-            dict(**persona, provided=records, audience=event.visibility, now=sender.clock().isoformat()),
-            REPLY,
-            guard=send_guard,
+            sender, pinned, "compose" if combined is not None else "draft", draft_material, REPLY,
+            guard=send_guard, packet=combined,
         )
         text = privacy.mask(result["text"]).strip()
+        if result["send"] and text and not (event.visibility == "group" and "@" in text):
+            text = await reply_pipeline.polish(sender, pinned["config"], context_workspace.policy(
+                store.read("companion")["data"], pinned), text, event.visibility, send_guard, maximum=300)
         with store.lock, store.db() as db:
             db.execute("BEGIN IMMEDIATE")
             send_guard()
@@ -250,8 +362,14 @@ async def tick(core, adapter, cores):
                 body["last_result"] = "skipped"
                 matters.advance(store, row, body, now, db)
                 return
+            capability = next((cap for cap in transport.capabilities() if cap.name == "message.reply"), None)
+            if capability is None or capability.effect == "read":
+                raise AssistantError("matter_scope", "收件会话不再支持普通发送")
+            if not Draft202012Validator(capability.parameters).is_valid({"text": text}):
+                raise AssistantError("model_output_invalid", "正文不符合收件平台的发送约束")
+            disclosure = working.disclosure(access.proof())
             journal = dict(
-                event=event.as_dict(), arguments={"text": text}, matter=identifier, disclosure=access.proof()
+                event=event.as_dict(), arguments={"text": text}, matter=identifier, disclosure=disclosure
             )
             db.execute(
                 "INSERT INTO core_actions(id,dedupe,generation,platform,account,capability,body,status,created) "
@@ -312,9 +430,13 @@ async def tick(core, adapter, cores):
                     body["recipient"] = step["target"]
                     body.setdefault("prompts", {})[step["target"]] = {
                         "text": text,
-                        "pins": list(access.fragment_pins),
+                        "pins": disclosure["privacy"],
                         "disclosure": access.proof()["pins"],
+                        "working": working_snapshot,
+                        **({"speaker_proof": {"speakers": sorted(labels), "signature": name_signature}}
+                           if labels else {}),
                         "source": event.id,
+                        "conversation": event.thread,
                         "revision": matters.events.get(store, event.id)["version"],
                     }
                     matters.advance(store, row, body, now, db, delivery)
@@ -340,7 +462,7 @@ async def tick(core, adapter, cores):
                 {"capability": "message.reply", "arguments": {"text": text}},
                 {"id": attempt, "status": "succeeded"},
                 sender.clock().isoformat(),
-                access.proof(),
+                disclosure,
             )
     except AssistantError as exc:
         with store.lock, store.db() as db:

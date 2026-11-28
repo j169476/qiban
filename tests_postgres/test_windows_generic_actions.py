@@ -35,7 +35,7 @@ async def test_same_chat_protocol_supports_social_choices_and_natural_end(env,se
         if inbox in str(context):
             if external:
                 contact=next(c for c in context["role_activity"]["contacts"] if c.get("configured_relationship"))
-                value["action"]={"capability":"message.reply","arguments":{"targets":[contact["id"]]}}
+                value["action"]={"capability":"message.reply","arguments":{"targets":[{"recipient": contact["id"]}]}}
             else:
                 value["action"]={"capability":"message.reply","arguments":{"text":spoken}}
             value["continuation"]=control("end")
@@ -52,7 +52,7 @@ async def test_same_chat_protocol_supports_social_choices_and_natural_end(env,se
 
 
 def control(next, matter=None, wake=None):
-    return {"matter": matter, "next": next, "wake_at": wake.isoformat() if wake else None}
+    return {"next": next, "wake_at": wake.isoformat() if wake else None, **({"matter": matter} if matter else {})}
 
 
 async def test_destination_is_chosen_on_ingress_but_never_inherits_source_draft(env, record_property):
@@ -79,7 +79,7 @@ async def test_destination_is_chosen_on_ingress_but_never_inherits_source_draft(
             targets = [t["id"] for t in context["role_activity"]["contacts"] if not t["current"]]
             assert len(targets) == 1
             value.update(
-                action={"capability": "message.reply", "arguments": {"targets": targets}},
+                action={"capability": "message.reply", "arguments": {"targets": [{"recipient": t} for t in targets]}},
                 continuation={
                     **control("alarm", wake=env.core.clock() + timedelta(hours=1)),
                     "note": "暗号小磁铁",
@@ -89,9 +89,9 @@ async def test_destination_is_chosen_on_ingress_but_never_inherits_source_draft(
             from jsonschema import Draft202012Validator
             protocol = Draft202012Validator(schema)
             assert protocol.is_valid(value)
-            mixed = {"capability":"message.reply","arguments":{"targets":targets,"text":private}}
+            mixed = {"capability":"message.reply","arguments":{"targets":[{"recipient": t} for t in targets],"text":private}}
             assert not protocol.is_valid({**value,"action":mixed})
-            unknown = {"capability":"message.reply","arguments":{"targets":["an-invented-recipient"]}}
+            unknown = {"capability":"message.reply","arguments":{"targets":[{"recipient": "an-invented-recipient"}]}}
             assert not protocol.is_valid({**value,"action":unknown})
             assert not protocol.is_valid({**value,"tool_call":{"name":"matter.open","arguments":{"quote":private}}})
         return value
@@ -288,7 +288,7 @@ async def test_scope_change_while_target_composes_prevents_submission(env, chang
             choices = context["role_activity"]["contacts"]
             value["action"] = {
                 "capability": "message.reply",
-                "arguments": {"targets": [next(c["id"] for c in choices if not c["current"])]},
+                "arguments": {"targets": [{"recipient": next(c["id"] for c in choices if not c["current"])}]},
             }
         return value
 
@@ -311,6 +311,35 @@ async def test_scope_change_while_target_composes_prevents_submission(env, chang
         await first
     assert not env.provider.sent
     assert result(api, "matters.list", {"after": None})["items"][0]["status"] == "stopped"
+
+
+async def test_recipient_adapter_revalidates_text_before_submission(env, monkeypatch):
+    from companion_core.contracts import Capability
+    from companion_core.schema import obj
+
+    schedule, receive = await setup_pair(env)
+    original = env.model.generate
+    drafted = []
+    async def answer(prompt, context, schema, *args, **kwargs):
+        if "send" in schema["properties"]:
+            drafted.append(True)
+            return {"send": True, "text": "这段合成正文超出收件连接器长度"}
+        value = await original(prompt, context, schema, *args, **kwargs)
+        value["action"] = None
+        if "现在发问" in str(context.get("backlog", {})) + str(context.get("event", {})):
+            peer, = [c["id"] for c in context["role_activity"]["contacts"] if not c["current"]]
+            value["action"] = {"capability": "message.reply", "arguments": {"targets": [{"recipient": peer}]}}
+        return value
+
+    env.model.generate = answer
+    await receive(4450, "10004", "我在这里")
+    await receive(4451, "10002", "现在发问", intake_only=True)
+    cap = Capability("message.reply", "回复", obj({"text": {"type": "string", "maxLength": 4}}))
+    monkeypatch.setattr(env.module, "capabilities", lambda: [cap])
+    await env.core.role.wake(env.module, schedule.runtime.cores)
+    assert drafted == [True] and not env.provider.sent
+    with env.store.db() as db:
+        assert db.execute("SELECT count(*) FROM core_actions").fetchone()[0] == 0
 
 
 async def test_two_authorized_group_members_are_one_delivery_but_two_private_chats_are_two(env):
@@ -336,7 +365,7 @@ async def test_two_authorized_group_members_are_one_delivery_but_two_private_cha
             assert len(groups) == 2 and groups[0]["conversation"] == groups[1]["conversation"]
             value["action"] = {
                 "capability": "message.reply",
-                "arguments": {"targets": [c["id"] for c in targets]},
+                "arguments": {"targets": [{"recipient": c["id"]} for c in targets]},
             }
         return value
 
@@ -359,3 +388,77 @@ async def test_two_authorized_group_members_are_one_delivery_but_two_private_cha
     ]
     assert len(views) == 1
     assert ("群成员10002发言" in str(views[0])) != ("群成员10004发言" in str(views[0]))
+
+
+async def test_alarm_keeps_earlier_source_until_first_recipient_arrives(env):
+    from uuid import uuid4
+
+    from qiban.desktop_runtime import DesktopRuntime
+    from tests_postgres.test_desktop_workspace import read
+    from tests_postgres.test_runtime import Model
+
+    scheduler, receive = await setup_pair(env)
+    now = [env.core.clock()]
+    earlier = "下次碰到做展架的人，请问蓝色桌牌放哪边。"
+    later = "那就照先前说的办，稍后再看看。"
+    model = Model()
+    service = manager(env.store, lambda: now[0].timestamp())
+    adapter = service.room
+    runtime = DesktopRuntime(service, "test-workbench", room_model=model, adapters=[adapter])
+    core = runtime.cores["local"]
+    core.clock = lambda: now[0]
+    cores = scheduler.runtime.cores
+    cores["local"] = core
+    core.role.cores = env.core.role.cores = cores
+    due = now[0] + timedelta(minutes=5)
+    seen = []
+
+    async def decide(prompt, ctx, schema, *args, **kwargs):
+        if "contacts" in ctx:
+            (peer,) = ctx["contacts"]
+            assert peer["platform"] == "qq" and earlier in str(ctx["matter_material"])
+            seen.append("wake")
+            return {"targets": [{"recipient": peer["id"]}], "continuation": {"next": "end", "wake_at": None}}
+        if "queries" in schema["properties"]:
+            return {"queries": []}
+        value = {"note": "", "action": None, "memories": [], "identity_proposals": []}
+        if ctx["event"]["text"] == later:
+            activity = ctx["role_activity"]
+            assert not activity["contacts"] and not activity["waiting"] and earlier in str(ctx["conversation"])
+            assert "matter_material" in schema["properties"] and "'targets'" not in str(schema)
+            value.update(continuation={"next": "alarm", "wake_at": due.isoformat()}, matter_material=[earlier])
+            seen.append("alarm")
+        elif ctx["event"]["text"] == "还是接着这件事。":
+            activity = ctx["role_activity"]
+            (item,) = activity["waiting"]
+            assert not activity["contacts"]
+            value.update(continuation={"matter": item["id"], "next": "alarm", "wake_at": due.isoformat()})
+            seen.append("resume")
+        return value
+
+    async def peer_model(prompt, ctx, schema, *args, **kwargs):
+        if "purpose" in schema["properties"] or "send" in schema["properties"]:
+            assert earlier in str(ctx["matter_material"])
+            return {"purpose": "想问桌牌位置"} if "purpose" in schema["properties"] else {"send": True, "text": "蓝色桌牌放哪边？"}
+        return {"note": "", "action": None, "memories": [], "identity_proposals": []}
+
+    model.generate, env.model.generate = decide, peer_model
+    runtime.start("local")
+    try:
+        for text in (earlier, later, "还是接着这件事。"):
+            read(service, "room.post", {"session": service.session_id, "nonce": uuid4().hex, "text": text})
+            (event,) = await adapter.runtime_poll()
+            await core.handle(event)
+            now[0] += timedelta(seconds=1)
+        await env.module.close()
+        env.core.start()
+        await receive(4899, "10004", "我负责布置展架", intake_only=True)
+        now[0] = due
+        await core.role.wake(adapter, cores)
+        await core.role.wake(adapter, cores)
+        assert seen == ["alarm", "resume", "wake"]
+        assert [(scope.target_id, text) for scope, text in env.provider.sent] == [("10004", "蓝色桌牌放哪边？")]
+        with env.store.db() as db:
+            assert db.execute("SELECT status FROM role_matters").fetchone()[0] == "completed"
+    finally:
+        runtime.close()

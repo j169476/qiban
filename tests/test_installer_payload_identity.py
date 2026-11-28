@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from companion_core import __version__ as core_version
+
 # The probe scripts are executed from their directory, not installed as a package.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts' / 'desktop_probe' / 'installer'))
 
@@ -157,6 +159,7 @@ def test_check_only_reports_the_identity_digest_and_writes_nothing(payload, tmp_
     _, identity, _, expected = identity_of(payload)
     assert not output.exists(), '--check-only must not create the identity or the output directory'
     assert first['compiled'] is False
+    assert first['version'] == core_version
     assert first['identity_file'] == installer.IDENTITY
     assert first['identity_sha256'] == expected
     assert first['payload_files'] == identity['count'] and first['payload_bytes'] == identity['bytes']
@@ -165,7 +168,10 @@ def test_check_only_reports_the_identity_digest_and_writes_nothing(payload, tmp_
     assert json.loads(capsys.readouterr().out)['identity_sha256'] == expected
 
 
-def test_compile_setup_passes_both_identity_macros(payload, tmp_path, monkeypatch):
+@pytest.mark.parametrize(('version', 'file_version'), [
+    ('0.1', '0.1.0.0'), ('0.0.1', '0.0.1.0'), ('0.0.1.2', '0.0.1.2'),
+])
+def test_compile_setup_passes_identity_and_version_macros(payload, tmp_path, monkeypatch, version, file_version):
     iscc = tmp_path/'ISCC.exe'
     iscc.write_bytes(b'MZ compiler fixture\n')
     output = tmp_path/'out'
@@ -176,14 +182,16 @@ def test_compile_setup_passes_both_identity_macros(payload, tmp_path, monkeypatc
 
     def fake_run(command, **kwargs):
         commands.append([str(part) for part in command])
-        (output/'Qiban-Setup-0.0.1.exe').write_bytes(b'setup fixture\n')
+        (output/f'Qiban-Setup-{version}.exe').write_bytes(b'setup fixture\n')
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(installer.subprocess, 'run', fake_run)
-    setup = installer.compile_setup(iscc, installer.SCRIPT, output, payload, '0.0.1',
+    setup = installer.compile_setup(iscc, installer.SCRIPT, output, payload, version,
                                     'a'*64, identity_file, 'b'*64)
-    assert setup == output/'Qiban-Setup-0.0.1.exe'
+    assert setup == output/f'Qiban-Setup-{version}.exe'
     command = commands[0]
+    assert f'--define=Version={version}' in command
+    assert f'--define=FileVersion={file_version}' in command
     expected_path = str(Path(identity_file).resolve()).rstrip('\\/')
     assert f'--define=PayloadIdentity={expected_path}' in command
     assert f'--define=ExpectedPayloadIdentitySha256={"b"*64}' in command

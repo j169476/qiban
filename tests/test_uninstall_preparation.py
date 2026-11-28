@@ -97,6 +97,14 @@ def test_assembly_publishes_the_alias_as_the_same_program_bytes(assembled):
     assert 'uninstall.exe' in (assembled/'README.txt').read_text(encoding='utf8')
 
 
+def test_assembled_readme_distinguishes_subscription_and_legacy_tools(assembled):
+    readme = (assembled / 'README.txt').read_text(encoding='utf8')
+    assert '「模型与档位」' in readme
+    assert '角色回复无需安装 Codex CLI' in readme
+    assert '仅在调用 Codex App Server 时查找本机 Codex CLI' in readme
+    assert '其他人的来信或评论不得触发使用你套餐的模型请求' in readme
+
+
 def test_the_assembly_step_always_writes_the_main_program_bytes(tmp_path):
     directory = tmp_path/'copy'
     directory.mkdir()

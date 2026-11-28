@@ -22,8 +22,8 @@ def operate(manager, request, op, args):
     store = manager.store
     if op == "workspace.capabilities":
         result = {"operations": sorted(FIELDS.keys() | desktop_learning.FIELDS.keys()),
-                  "context_routes": ["local", "qq", "wechat", "bili_private"],
-                  "context_scope": "installation", "preview_source": "synthetic",
+                  "context_routes": ["local", "qq", "wechat", "bili_private", "bilibili"],
+                  "context_scope": "installation", "preview_source": "template",
                   "trace_detail": "reply_trace.detail", "learning_index": "background_on_demand"}
     elif op.startswith("learning."):
         result = desktop_learning.operate(manager, request, op, args)
@@ -45,28 +45,46 @@ def operate(manager, request, op, args):
             item = workspace.revision(store, item["parent"])
         result = {"items": items, "after": items[-1]["version"] if items[-1]["parent"] else None}
     elif op == "context.preview_config":
+        from companion_core import reply_preview
         scene = args["scene"]
         if scene not in workspace.SCENES:
             raise AssistantError("workspace_config", "请选择一个可用场景")
-        view = workspace.state(store)
+        mode = args.get("mode", "combined")
+        if mode not in ("template", "budget", "combined"):
+            raise AssistantError("workspace_config", "请选择预览或预算试算")
         workspace.validate_effective(store, args["config"])
-        draft = {"version": "preview", "config": args["config"]}
-        context = {"event": {"text": "我们上次聊到哪儿了？", "visibility": scene},
-                   "runtime": {"read_only": False}, "conversation": {"turns": [], "recalled": [],
-                   "summary": {"content": "一起讨论过看展的计划。"}}}
-        if scene == "private":
-            context["personal_facts"] = {"items": [{"id": "demo-name", "attribute": "preferred_name",
-                                                     "status": "active", "value": "小禾"}]}
-        reports = {}
-        for name, record in (("active", view["active"]), ("draft", draft)):
-            material = dict(context)
-            workspace.apply_guidance(material, record, scene)
-            instructions, schema = DecisionService.specification(material, [])
-            _, reports[name] = pack(material, workspace.policy(store.read("companion")["data"], record),
-                                    instructions, strict_schema(schema))
-        result = {"source": "synthetic", "scene": scene, "reports": reports,
-                  "excluded": [] if scene == "private" else [{"layer": "personal_facts", "reason": "private_scope"}]}
+        draft = {"version": "preview", "config": workspace.pipeline.upgrade(args["config"])}
+        result = {"source": "template" if mode == "template" else "synthetic", "scene": scene}
+        if mode != "budget":
+            from bili_assistant.cognition import DECISION_SCHEMA
+            from companion_codex.plan_web import role_input
+            result["stages"] = reply_preview.stages(draft["config"], scene, public_action_schema=DECISION_SCHEMA,
+                                                   combine_recipients=True)
+            for stage in result["stages"]:
+                if stage["enabled"]:
+                    stage["request_structure"]["input"] = role_input(
+                        "{{instructions}}" if stage["instructions"] else "", "{{context}}")
+        if mode != "template":
+            result["reports"] = budget_reports(store, scene, draft)
+            result["excluded"] = [] if scene == "private" else [{"layer": "personal_facts", "reason": "private_scope"}]
     else:
         raise AssistantError("invalid_operation", "未知操作")
     manager.authority.require(request, administrator=True)
     return result
+
+
+def budget_reports(store, scene, draft):
+    context = {"event": {"text": "我们上次聊到哪儿了？", "visibility": scene},
+               "runtime": {"read_only": False}, "conversation": {"turns": [], "recalled": [],
+               "summary": {"content": "一起讨论过看展的计划。"}}}
+    if scene == "private":
+        context["personal_facts"] = {"items": [{"id": "demo-name", "attribute": "preferred_name",
+                                                 "status": "active", "value": "小禾"}]}
+    reports = {}
+    settings = store.read("companion")["data"]
+    for name, record in (("active", workspace.revision(store)), ("draft", draft)):
+        material = dict(context)
+        workspace.apply_guidance(material, record, scene)
+        instructions, schema = DecisionService.specification(material, [], record["config"])
+        _, reports[name] = pack(material, workspace.policy(settings, record), instructions, strict_schema(schema))
+    return reports

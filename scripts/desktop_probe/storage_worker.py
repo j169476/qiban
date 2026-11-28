@@ -247,22 +247,14 @@ def emit(value):
 def desktop_models(broker, route):
     """The model slots one assembly hands every platform: both name one instance or none.
 
-    The released desktop route is SIWC validation, where one subscription broker and one
-    locally installed Codex executable serve local, Bilibili, QQ and WeChat. ``DesktopRuntime`` reads the
-    generic slot for QQ/WeChat and the room slot for local/Bilibili, so both slots must hold
-    the same owned instance: one executor, one admission slot, one account snapshot per turn.
-    The plain Codex route keeps injecting no model, and a missing executable only leaves the
-    platforms unready -- the store and local management must still start.
+    The application's subscription broker serves local, Bilibili, QQ and WeChat directly.
+    Both slots share one admission semaphore and one account snapshot per turn.
+    The historical plain Codex assembly still has no subscription executor.
     """
     model = None
     if route == 'siwc-validation':
-        from qiban.desktop_codex import executable
         from qiban.desktop_model import DesktopModel
-        try:
-            model = DesktopModel(broker, executable=executable())
-        except AssistantError as error:
-            if error.code != 'model_unavailable':
-                raise
+        model = DesktopModel(broker)
     return {'model': model, 'room_model': model}
 
 
@@ -279,6 +271,7 @@ def main():
     # and never reconciles, so an uninstall preparation cannot run a platform or a model turn.
     parser.add_argument("--backup-only", action="store_true")
     parser.add_argument("--check-resources", action="store_true")
+    parser.add_argument("--import-qq-runtime", metavar="DIRECTORY")
     parser.add_argument("--verify-bili-binding", action="store_true")
     parser.add_argument("--verify-bili-favorites", action="store_true")
     parser.add_argument("--file-reader", action="store_true")
@@ -296,6 +289,14 @@ def main():
     parser.add_argument("--app-dir")
     parser.add_argument("--target-identity")
     args = parser.parse_args()
+    if args.import_qq_runtime:
+        from qiban.desktop_qq_components import import_local
+        try:
+            emit(import_local(args.import_qq_runtime, Path(sys.executable).parent.parent / "qq-support"))
+        except (AssistantError, OSError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        return 0
     if args.upgrade_host:
         import upgrade_host
 
@@ -306,7 +307,14 @@ def main():
         read_file()
         return
     if args.check_resources:
+        from companion_codex.plan_web import request_body
         from companion_core.hybrid_history import MODEL_DIR, shared_encoder
+
+        role_context = {"event": {"text": "你好，栖伴。"}}
+        role_body = request_body("我回复当前来信。", role_context, {"type": "object", "properties": {}},
+                                 "offline-probe", "low", web=False)
+        assert role_body["input"] == [{"role": "developer", "content": "我回复当前来信。"},
+                                      {"role": "user", "content": json.dumps(role_context, ensure_ascii=False)}]
 
         vectors = shared_encoder(MODEL_DIR).encode(["检查本地聊天召回"])
         assert vectors.shape == (1, 512) and abs(float(vectors[0] @ vectors[0]) - 1) < .001
@@ -353,7 +361,8 @@ def main():
                 "025_role_backup_revision.sql"} <= {path.name for path in scripts}
         assert (Path(companion_qq.__file__).parent / "native" / NativeLogin.WORKER).is_file()
         assert runtime_lock()["files"]
-        assert callable(DesktopQQ) and callable(adapter)
+        from upgrade.service import confirm as confirm_upgrade
+        assert callable(DesktopQQ) and callable(adapter) and callable(confirm_upgrade)
         assert callable(MediaOriginals)
         assert callable(NativeMedia)
         assert callable(extract_image)
@@ -372,7 +381,8 @@ def main():
         assert cipher.decrypt(cipher.encrypt(b"probe", "probe", "1", "1"), "probe", "1", "1") == b"probe"
         emit({"ready": True, "frozen": bool(getattr(sys, "frozen", False)),
               "root": str(root.parent), "search_paths": sys.path, "sql_files": len(scripts),
-              "schemas": len(profile.schemas), "postgres_driver": psycopg.pq.__impl__})
+              "schemas": len(profile.schemas), "postgres_driver": psycopg.pq.__impl__,
+              "role_input": role_body["input"]})
         return 0
     if args.initialize:
         from installation import initialize
@@ -504,23 +514,18 @@ def main():
                 else:
                     codex = DesktopCodex(Path(args.config).resolve().parent/'codex-account')
                 management.codex = codex
-                management.qq = DesktopQQ(store, config.get('qq_runtime', str(Path(sys.executable).parent.parent/'qq')),
+                from qiban.desktop_qq_components import runtime_path
+                management.qq = DesktopQQ(store, runtime_path(config.get('qq_runtime', Path(sys.executable).parent.parent/'qq')),
                                           Path(args.config).resolve().parent/'qq-account')
                 from qiban.desktop_bili_connector import adapter as bili_adapter
                 from qiban.desktop_qq_targets import adapter as qq_adapter
 
                 qq = qq_adapter(management.qq)
-                from qiban.desktop_wechat import adapter as wechat_adapter
-
-                management.wechat_resources = Path(sys.executable).parent.parent / "wechat"
-                wechat = wechat_adapter(store, config["installation"], management.wechat_resources)
                 runtime = DesktopRuntime(management,args.application_session,
                                          **desktop_models(codex,args.authentication_route),
-                                         adapters=tuple(item for item in (bili_adapter(management.bili),qq,wechat,management.room) if item is not None))
+                                         adapters=tuple(item for item in (bili_adapter(management.bili),qq,management.room) if item is not None))
                 runtime.reconcile()
-                from qiban.desktop_wechat_window import WeChatTaskbar, WindowsDesktop
-
-                runtime.open(wechat_taskbar=WeChatTaskbar(WindowsDesktop()) if sys.platform == "win32" else None)
+                runtime.open()
         if args.verify_bili_binding or args.verify_bili_favorites:
             raise AssistantError("bili_check_unavailable","需桌面开发安装。")
         portable = None

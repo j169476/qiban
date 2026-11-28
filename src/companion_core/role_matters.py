@@ -79,6 +79,7 @@ def retain(store, db, identifier, body):
     from .source_retention import replace
 
     resources = ["event/" + item["event"] for item in body["sources"]]
+    resources.extend("event/" + item["event"] for item in body.get("working_sources", ()))
     key = "matter-source:" + identifier
     store.set_state(key, True, db)
     replace(db, "state", key, resources)
@@ -134,8 +135,23 @@ def scoped_text(store, event, entry, governed=None):
     if not isinstance(entry, dict) or "disclosure" not in entry:
         return ""
     context = governed or GovernedContext(store, event)
+    working = entry.get("working")
+    extra_pins = []
 
     def check():
+        if attribution := entry.get("speaker_proof"):
+            from . import matter_speakers
+
+            current = matter_speakers.resolve(store, event, attribution["speakers"])
+            if matter_speakers.signature(*current) != attribution["signature"]:
+                raise AssistantError("context_changed", "先前发言的称呼依据已变化")
+        if working:
+            from .matter_material import project
+
+            visible, _ = project(store, event, working)
+            if not set(working["evidence"]).issubset(visible.footprint()):
+                raise AssistantError("context_changed", "此前投递的事项依据已变化")
+            extra_pins[:] = visible.source_pins
         check_projection(store, event, entry["pins"])
         pinned = dict(entry["disclosure"])
         lease = context.access.lease(context.request, pinned)
@@ -151,6 +167,7 @@ def scoped_text(store, event, entry, governed=None):
     except AssistantError:
         return ""
     if governed is not None:
+        governed.projected_sources.update(extra_pins)
         governed.resources.update(dict(entry["disclosure"]))
         governed.resources.add("event/" + entry["source"])
         governed.fragment_pins.extend(entry["pins"])
@@ -363,17 +380,36 @@ def touch(db, identifier):
     )
 
 
-def claim(core, platform, account):
+def next_due(store, db, platform, account, now, config):
+    from .reply_pipeline import stage_enabled
+    plan, draft = (stage_enabled(config, stage) for stage in ("wake", "draft"))
+    if not (plan or draft):
+        return
+    where = (" FROM role_matters WHERE platform=? AND account=? AND wake<=? AND "
+             "(status IN ('ready','processing') OR (status='waiting' AND wake>0)) ORDER BY wake,id")
+    args = platform, account, now
+    if plan and draft:
+        return db.execute("SELECT id,wake,version" + where + " LIMIT 1", args).fetchone()
+    # Stage is inside the encrypted body. Disabled work stays unchanged and cannot starve another due job.
+    with db.stream("SELECT id,wake,version,body" + where, args, batch=16) as rows:
+        for row in rows:
+            body = unpack(store, row)
+            needs_plan = body.get("new_input") or not body.get("steps")
+            if (needs_plan and plan) or (not needs_plan and draft):
+                return row
+
+
+def claim(core, platform, account, config=None):
+    from .context_workspace import revision
     now = core.clock().timestamp()
     store = core.store
     with store.lock, store.db() as db:
         db.execute("BEGIN IMMEDIATE")
-        row = db.execute(
-            "SELECT * FROM role_matters WHERE platform=? AND account=? AND wake<=? AND "
-            "(status IN ('ready','processing') OR (status='waiting' AND wake>0)) ORDER BY wake,id "
-            "LIMIT 1 FOR UPDATE SKIP LOCKED",
-            (platform, account, now),
-        ).fetchone()
+        candidate = next_due(store, db, platform, account, now, config or revision(store, db=db)["config"])
+        if not candidate:
+            return
+        row = db.execute("SELECT * FROM role_matters WHERE id=? AND version=? AND wake<=? FOR UPDATE SKIP LOCKED",
+                         (candidate["id"], candidate["version"], now)).fetchone()
         if not row:
             return
         body = unpack(store, row)

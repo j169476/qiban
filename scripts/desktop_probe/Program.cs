@@ -48,6 +48,7 @@ internal static class Program
     [STAThread]
     static int Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--configure-qq") return LocalQqComponents.SelectFolder();
         // Two fixed internal modes and the published alias are decided before anything else, so
         // neither of them can ever reach the window, a profile or a database. A helper waits for
         // exactly one process id and then performs one fixed action from its own directory.

@@ -1,6 +1,6 @@
-"""Direct SIWC Responses adapter for the desktop web-research step only.
+"""Direct SIWC Responses adapter for role requests and explicit web research.
 
-Every other model step keeps using the isolated Codex app-server. This adapter
+This adapter
 reuses the application's existing account snapshot, serial admission, task guard
 and observation ledger; it never reads a global Codex login or an API key, never
 retries, never switches account/model and never falls back to another route.
@@ -20,6 +20,8 @@ from jsonschema import ValidationError
 from jsonschema import validate as validate_json
 
 from companion_core.errors import AssistantError
+from companion_core.role_wire import role_input as role_input
+from companion_core.role_wire import role_request
 from companion_core.structured_output import restore_optional, strict_schema
 
 from .failures import MESSAGES
@@ -102,8 +104,13 @@ def http_failure(status, payload):
     return _failure(code, diagnostics)
 
 
-def request_body(instructions, context, output_schema, model, reasoning_effort, service_tier=None):
-    """Fixed request: one native web tool, JSON-schema text, streamed and unretained."""
+def request_body(instructions, context, output_schema, model, reasoning_effort, service_tier=None, *, web=True, images=()):
+    """Exactly one Qiban instruction and one scoped input; no implicit history or client defaults."""
+    if not web:
+        return role_request(instructions, context, output_schema, model, reasoning_effort, service_tier, images=images)
+    if images:
+        raise _failure("model_input_unsupported")
+    content = json.dumps(context, ensure_ascii=False)
     body = {
         "model": model,
         **({"service_tier": service_tier} if service_tier else {}),
@@ -111,13 +118,12 @@ def request_body(instructions, context, output_schema, model, reasoning_effort, 
         "store": False,
         "stream": True,
         "instructions": instructions,
-        "input": [{"role": "user", "content": json.dumps(context, ensure_ascii=False)}],
+        "input": [{"role": "user", "content": content}],
         "text": {"format": {"type": "json_schema", "name": "result", "strict": True,
                             "schema": strict_schema(output_schema)}},
-        "tools": [{"type": "web_search", "external_web_access": True}],
-        "tool_choice": "required",
-        "include": ["web_search_call.action.sources"],
     }
+    body.update(tools=[{"type": "web_search", "external_web_access": True}], tool_choice="required",
+                include=["web_search_call.action.sources"])
     if len(json.dumps(body, ensure_ascii=False).encode("utf-8")) > MAX_INPUT_BYTES:
         raise _failure("model_input_size")
     return body
@@ -150,7 +156,8 @@ def _merge(previous, current):
 class Evidence:
     """Streamed items are authoritative: a terminal response may carry none at all."""
 
-    def __init__(self, model):
+    def __init__(self, model, *, web=True):
+        self.web = web
         self.model, self.started = model, time.time()
         self.response_id, self.answer, self.usage = "", "", {}
         self.items, self.order, self.calls, self.anonymous = {}, [], [], 0
@@ -170,7 +177,7 @@ class Evidence:
 
     def add(self, item, *, done):
         kind = item.get("type")
-        if kind not in PERMITTED_ITEMS:
+        if kind not in PERMITTED_ITEMS or kind == "web_search_call" and not self.web:
             raise _failure("model_tool_denied")
         key = self.identifier(item.get("id"))
         if kind == "web_search_call":
@@ -387,8 +394,8 @@ def _decision(evidence, output_schema):
 
 async def generate(instructions, context, output_schema, images=(), *, policy, guard, observation,
                    access, model=None, reasoning_effort=None, phase=lambda value: None,
-                   transport=None, service_tier=None):
-    if images:
+                   transport=None, service_tier=None, web=True):
+    if images and web:
         raise _failure("model_input_unsupported")
     if (not isinstance(model, str) or not IDENTIFIER.fullmatch(model)
             or reasoning_effort is not None and (
@@ -397,10 +404,11 @@ async def generate(instructions, context, output_schema, images=(), *, policy, g
     token = getattr(access, "access_token", "")
     if not isinstance(token, str) or not token:
         raise _failure("model_auth")
-    body = request_body(instructions, context, output_schema, model, reasoning_effort, service_tier)
+    body = await asyncio.to_thread(request_body, instructions, context, output_schema, model, reasoning_effort,
+                                   service_tier, web=web, images=images)
     seconds = _duration(policy)
     deadline = time.monotonic() + seconds
-    evidence = Evidence(model)
+    evidence = Evidence(model, web=web)
     async with AsyncExitStack() as cleanup:
         cleanup.callback(phase, "cycle")
         # Usage received before a failure is still recorded; subsets are not re-added.
@@ -414,6 +422,8 @@ async def generate(instructions, context, output_schema, images=(), *, policy, g
                 decision = _decision(evidence, output_schema)
         except TimeoutError:
             raise AssistantError("model_timeout", "本轮模型处理超时") from None
+        if not web:
+            return decision
         return {"result": decision,
                 "evidence": {"thread_id": evidence.response_id, "opened": evidence.opened(),
                              "started": evidence.started, "web_calls": evidence.count()}}

@@ -6,11 +6,15 @@ on:
       - ".github/workflows/linux.yml"
       - "platforms/linux/**"
       - "src/companion_core/**"
+      - "src/qiban/linux_bridge/**"
+      - "src/bili_assistant/**"
   pull_request:
     paths:
       - ".github/workflows/linux.yml"
       - "platforms/linux/**"
       - "src/companion_core/**"
+      - "src/qiban/linux_bridge/**"
+      - "src/bili_assistant/**"
   workflow_dispatch:
 
 permissions:

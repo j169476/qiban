@@ -36,9 +36,14 @@ def verify_bili_attempt(store, db, run, payload, attempt, target_uid):
             return
     raise AssistantError("reminder_scope", "提醒缺少原会话及当前领取记录")
 
-# Existing alarms retain their original recipient and ledger. New alarms live in role_matters.
-LEGACY_PROMPT = ("这个已保存的定时记录唤醒了你。可在原授权会话使用普通聊天、重新设钟或结束。"
-                 "只使用当前材料，按人物卡自行决定内容与时机。")
+def reminder_schema(group):
+    from .role_actions import continuation_schema
+    arguments = {"text": {"type": "string", "maxLength": 300}}
+    if group:
+        arguments["recipient"] = {"type": "string", "maxLength": 128}
+    control = continuation_schema(timers_only=True)
+    return obj({"action": {"anyOf": [{"type": "null"}, obj({"capability": {"const": "message.reply"},
+                  "arguments": obj(arguments)})]}, "continuation": {"anyOf": [{"type": "null"}, control]}})
 
 
 def claim(store, adapter, now):
@@ -87,10 +92,14 @@ def require_source(core, event, job, scope, generation):
 
 
 async def tick(core, adapter):
+    from . import context_workspace, reply_pipeline
     run = core.guard()
     store = core.store
     if (getattr(store, "backend", None) != "postgres" or not hasattr(adapter, "deliver_reminder")
             or run["read_only"] or run.get("reply_test")):
+        return
+    pinned = context_workspace.revision(store)
+    if not reply_pipeline.enabled(pinned["config"], "reminder"):
         return
     now = core.clock().timestamp()
     claimed = await asyncio.to_thread(claim, store, adapter, now)
@@ -130,18 +139,12 @@ async def tick(core, adapter):
         history = access.conversation(target["account"], tid, query=job["clue"],
                                       only_sender=target["sender_uid"] if event.visibility == "group" else None)
         context = {**access.persona_context(), "clue": job["clue"], "due_at": job["due_at"],
-                   "now": core.clock().isoformat(), "conversation": history, "memory": material}
-        from .context_budget import pack
-        from .role_actions import CONTINUATION
-        arguments = obj({"text":{"type":"string","maxLength":300}})
+                   "now": core.clock().isoformat(), "audience": event.visibility, "conversation": history, "memory": material}
+        settings = context_workspace.policy(store.read("companion")["data"], pinned)
         if event.visibility == "group":
             context["recipient"] = event.actor.key
-            arguments = obj({**arguments["properties"], "recipient":{"type":"string","maxLength":128}})
-        control = obj({**CONTINUATION["properties"], "next":{"enum":["end","stop","alarm"]}})
-        schema = obj({"action":{"anyOf":[{"type":"null"},obj({"capability":{"const":"message.reply"},
-                                                              "arguments":arguments})]},
-                      "continuation":{"anyOf":[{"type":"null"},control]}})
-        context, _ = pack(context, store.read("companion")["data"], LEGACY_PROMPT, schema)
+        schema = reminder_schema(event.visibility == "group")
+        prompt, context, _ = reply_pipeline.prepare(pinned["config"], "reminder", context, schema, settings)
         access.freeze()
 
         def guard():
@@ -157,7 +160,9 @@ async def tick(core, adapter):
                 current = db.execute("SELECT version,status,attempt FROM role_reminders WHERE id=?", (job["id"],)).fetchone()
             if not current or tuple(current) != (job["version"], "processing", attempt):
                 raise AssistantError("reminder_changed", "提醒已改变")
-        result = await core.model(LEGACY_PROMPT, context, schema, guard=guard)
+        from .observability import stage
+        with stage("reply.reminder"):
+            result = await core.model(prompt, context, schema, guard=guard)
         guard()
         action, control = result["action"], result["continuation"]
         if action is None:
@@ -181,6 +186,8 @@ async def tick(core, adapter):
         if not text:
             finish(store, job, attempt, "completed")
             return
+        if event.visibility != "group" or "@" not in text:
+            text = await reply_pipeline.polish(core, pinned["config"], settings, text, event.visibility, guard, maximum=300)
         if event.visibility == "group":
             if "@" in text:
                 finish(store, job, attempt, "completed")

@@ -23,10 +23,12 @@ def preference_condition(value):
     return match[1] if match else ""
 
 
-def value_key(store, attribute, value):
+def value_key(store, attribute, value, name_usage=None):
     hashed = key(store, value.casefold())
     if attribute == "conversation_preference":
         return key(store, preference_condition(value)) + ":" + hashed
+    if attribute == "preferred_name" and name_usage:
+        return key(store, name_usage) + ":" + key(store, value)
     return hashed
 
 
@@ -39,7 +41,7 @@ def describe(store, record):
     data = record["data"]
     fact = data["fact"]
     return {"id": data["id"], "version": record["version"], "attribute": fact["attribute"],
-            "value_key": value_key(store, fact["attribute"], fact["value"]), "valid_from": fact["valid_from"],
+            "value_key": value_key(store, fact["attribute"], fact["value"], fact.get("name_usage")), "valid_from": fact["valid_from"],
             "supersedes": fact["supersedes"]}
 
 
@@ -54,7 +56,7 @@ def write(store, db, kind, data, version):
         DO UPDATE SET scope=excluded.scope,attribute=excluded.attribute,value_key=excluded.value_key,
         valid_from=excluded.valid_from,supersedes=excluded.supersedes,version=excluded.version,
         stamp=excluded.stamp""", (kind, data["id"], scope(store, fact["actor"], fact["account"], fact["conversation"]),
-        fact["attribute"], value_key(store, fact["attribute"], fact["value"]), fact["valid_from"],
+        fact["attribute"], value_key(store, fact["attribute"], fact["value"], fact.get("name_usage")), fact["valid_from"],
         json.dumps(fact["supersedes"]), version, datetime.fromisoformat(fact["valid_from"]).timestamp()))
 
 

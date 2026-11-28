@@ -101,12 +101,12 @@ async def test_two_people_resume_and_keep_separate_sources(env, outcome, record_
         if first in current:
             value["memories"] = [private_memory]
             target = next(c["id"] for c in activity["contacts"] if not c["current"])
-            value.update(action={"capability":"message.reply","arguments":{"targets":[target]}},
-                         continuation={"matter":None,"next":"wait","wake_at":None})
+            value.update(action={"capability":"message.reply","arguments":{"targets":[{"recipient": target}]}},
+                         continuation={"next":"wait","wake_at":None})
         elif second in current:
             item = activity["waiting"][0]
             assert item["previous_message"] == "周六桌游几点开始？"
-            value.update(action={"capability":"message.reply","arguments":{"targets":[item["origin"]]}},
+            value.update(action={"capability":"message.reply","arguments":{"targets":[{"recipient": item["origin"]}]}},
                          continuation={"matter":item["id"],"next":"end","wake_at":None})
         return value
 
@@ -229,15 +229,15 @@ async def test_role_chooses_two_contacts_and_later_ends_on_its_own_timer(env):
             }
         if "contacts" in context:
             plans.append(context)
-            return {"targets": [],"continuation":{"matter":None,"next":"end","wake_at":None}}
+            return {"targets": [],"continuation":{"next":"end","wake_at":None}}
         if "provided" in context:
             return {"send": True, "text": "周末活动几点开始？"}
         value = await old(prompt, context, schema, *args, **kw)
         value["action"] = None
         if text in str(context.get("backlog", {})) or text in context["event"]["text"]:
             contacts = context["role_activity"]["contacts"]
-            value["action"] = {"capability":"message.reply","arguments":{"targets":[c["id"] for c in contacts if not c["current"]]}}
-            value["continuation"] = {"matter":None,"next":"alarm","wake_at":(now+timedelta(hours=2)).isoformat()}
+            value["action"] = {"capability":"message.reply","arguments":{"targets":[{"recipient": c["id"]} for c in contacts if not c["current"]]}}
+            value["continuation"] = {"next":"alarm","wake_at":(now+timedelta(hours=2)).isoformat()}
         return value
 
     env.model.generate = model

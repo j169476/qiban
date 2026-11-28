@@ -1,0 +1,92 @@
+name: Install release candidate
+on:
+  push:
+    branches: ["codex/release-verify-*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, for example v1.2.0"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  install:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    # GitHub restricts draft release assets to collaborators with push access.
+    # Only the gh download step receives this token. The job does not check out code.
+    permissions:
+      contents: write
+    steps:
+      - name: Download and verify the candidate
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          $tag = $env:REQUESTED_TAG
+          if (-not $tag) { $tag = 'v' + ($env:GITHUB_REF_NAME -replace '^codex/release-verify-', '') }
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid tag' }
+          $version = $tag.Substring(1)
+          $file = if ($IsWindows) { "Qiban-Setup-$version.exe" } else { "qiban_${version}_amd64.deb" }
+          gh release download $tag -R $env:GITHUB_REPOSITORY -p $file -p SHA256SUMS.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          $lines = @(Get-Content SHA256SUMS.txt | Where-Object { $_ -match ('^[0-9a-f]{64}  ' + [regex]::Escape($file) + '$') })
+          if ($lines.Count -ne 1 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $file).Hash -ne $lines[0].Substring(0,64)) {
+            throw 'Checksum mismatch'
+          }
+          "QIBAN_RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Windows installation, launch, repair and uninstall
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $app = Join-Path $env:RUNNER_TEMP 'Qiban Installed'
+          $profile = Join-Path $env:RUNNER_TEMP 'Qiban Profile'
+          $setup = (Resolve-Path "Qiban-Setup-$env:QIBAN_RELEASE_VERSION.exe").Path
+          function Invoke-Checked([string]$exe, [string]$arguments) {
+            $p = Start-Process -FilePath $exe -ArgumentList $arguments -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Process exited $($p.ExitCode): $exe" }
+          }
+          $argsSetup = '/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR="' + $app + '"'
+          Invoke-Checked $setup $argsSetup
+          $payload = Get-Content (Join-Path $app 'qiban-payload.json') -Raw | ConvertFrom-Json
+          foreach ($file in $payload.files) {
+            $digest = (Get-FileHash -LiteralPath (Join-Path $app $file.path) -Algorithm SHA256).Hash
+            if ($digest -ne $file.sha256) { throw "Installed file differs: $($file.path)" }
+          }
+          $shell = Join-Path $app 'Qiban.exe'
+          if ((Get-Item $shell).VersionInfo.ProductVersion -ne $env:QIBAN_RELEASE_VERSION) { throw 'Incorrect shell version' }
+          $storage = Join-Path $app 'resources/storage/Qiban.Storage.exe'
+          $resources = (& $storage --check-resources) | ConvertFrom-Json
+          if (!$resources.ready -or !$resources.frozen -or $resources.sql_files -lt 25) { throw 'Frozen resource check failed' }
+          Invoke-Checked $shell ('--recovery-check-smoke --data-dir "' + $profile + '"')
+          $events = @(Get-Content (Join-Path $profile 'logs/events.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
+          if ('check_recovery_only_ready_pass' -notin $events.name -or $events[-1].detail.detail -ne 'graceful_stop') { throw 'Application did not reach ready and shut down normally' }
+          Invoke-Checked $setup $argsSetup
+          Invoke-Checked (Join-Path $app 'unins000.exe') '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          if ((Test-Path $shell) -or !(Test-Path (Join-Path $profile 'data/installation'))) { throw 'Unexpected uninstall state' }
+
+      - name: Ubuntu package installation and removal
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -eu
+          file="./qiban_${QIBAN_RELEASE_VERSION}_amd64.deb"
+          sudo apt-get update -qq
+          sudo apt-get install -y "$file"
+          test "$(dpkg-query -W -f='${Version}' qiban)" = "$QIBAN_RELEASE_VERSION"
+          qiban-bridges --version
+          qiban-bridges --help
+          dpkg -V qiban
+          sudo apt-get install -y --reinstall "$file"
+          sudo apt-get purge -y qiban
+          test ! -e /usr/bin/qiban-bridges

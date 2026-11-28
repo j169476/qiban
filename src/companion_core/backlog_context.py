@@ -28,6 +28,11 @@ GUIDANCE = "合并理解本会话全部积压材料，生成一次回复；摘�
 GROUP_CONTEXT_CHARS = 12000
 
 
+def summary_schema_for(maximum):
+    return {"type": "object", "properties": {"text": {"type": "string", "minLength": 1, "maxLength": maximum}},
+            "required": ["text"], "additionalProperties": False}
+
+
 def group_trigger(source):
     event = source["event"]
     meta = event.get("metadata", {}).get(event["platform"], {})
@@ -124,7 +129,8 @@ class BacklogContext:
     def __init__(self, store, *, generate, guard):
         self.store, self.generate, self.guard = store, generate, guard
 
-    async def prepare(self, base, rows, settings, instructions, schema, *, history_status=None):
+    async def prepare(self, base, rows, settings, instructions, schema, *, history_status=None,
+                      summary_prompt=INSTRUCTIONS, allow_summary=True):
         from .history_status import history_notice, validate_history_status
 
         self.guard()
@@ -214,15 +220,12 @@ class BacklogContext:
         target = min(4000, available // 4)
         if target < 128 and not fits(final(units)):
             raise AssistantError("context_budget", "积压摘要空间不足，请调整总预算。")
-        summary_schema = {
-            "type": "object",
-            "properties": {"text": {"type": "string", "minLength": 1, "maxLength": max(128, target)}},
-            "required": ["text"],
-            "additionalProperties": False,
-        }
+        summary_schema = summary_schema_for(max(128, target))
         strict = strict_schema(summary_schema)
         # Split an individual oversized message into exact character spans;
         # nothing is silently dropped or truncated from the original archive.
+        if not allow_summary and not fits(final(units)):
+            raise AssistantError("context_budget", "本轮来信超过方案预算。可调整预算或开启摘要。")
         if not fits(final(units)):
             split = []
             for unit in units:
@@ -233,7 +236,7 @@ class BacklogContext:
                     while low <= high:
                         length = (low + high) // 2
                         candidate = self._raw(source, offset, offset + length)
-                        if fits(summary_input([candidate]), INSTRUCTIONS, strict):
+                        if fits(summary_input([candidate]), summary_prompt, strict):
                             best = candidate
                             low = length + 1
                         else:
@@ -249,10 +252,10 @@ class BacklogContext:
             before_size = len(encoded(units))
             groups, group = [], []
             for unit in units:
-                if group and not fits(summary_input([*group, unit]), INSTRUCTIONS, strict):
+                if group and not fits(summary_input([*group, unit]), summary_prompt, strict):
                     groups.append(group)
                     group = []
-                if not fits(summary_input([unit]), INSTRUCTIONS, strict):
+                if not fits(summary_input([unit]), summary_prompt, strict):
                     raise AssistantError("context_budget", "摘要中间结果超过输入预算。")
                 group.append(unit)
             if group:
@@ -265,7 +268,7 @@ class BacklogContext:
                     {
                         "scope": sources[0]["event"]["thread"],
                         "request": request,
-                        "instructions": INSTRUCTIONS,
+                        "instructions": summary_prompt,
                         "schema": strict,
                     }
                 )
@@ -274,7 +277,7 @@ class BacklogContext:
                     cached = self.store.state(key)
                 if cached is None:
                     with stage("reply.summarize"):
-                        answer = await self.generate(INSTRUCTIONS, request, summary_schema)
+                        answer = await self.generate(summary_prompt, request, summary_schema)
                     try:
                         validate(answer, summary_schema)
                         if not answer["text"].strip():

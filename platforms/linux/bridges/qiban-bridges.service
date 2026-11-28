@@ -1,0 +1,14 @@
+[Unit]
+Description=Qiban platform inbox bridges
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/qiban-bridges watch
+Restart=on-failure
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -26,7 +27,7 @@ NOTES = HERE/'INSTALL-NOTES.txt'
 GLUE = HERE/'prepare_upgrade.ps1'
 DEFAULT_OUTPUT = REPO/'.dev/refactor-r0/desktop/installer-174/output'
 DEFAULT_ISCC = REPO/'.dev/refactor-r0/desktop/installer-174/tools/inno/ISCC.exe'
-DEFAULT_VERSION = '1.1.0'
+DEFAULT_VERSION = tomllib.loads((REPO / 'pyproject.toml').read_text(encoding='utf-8'))['project']['version']
 RECORD = 'installer-build.json'
 IDENTITY = 'qiban-payload.json'
 # Byte-identical copy of IDENTITY under a setup-only name. The setup embeds this one (dontcopy) so
@@ -50,10 +51,10 @@ ROOT_FILES = frozenset({
     'dotnet-runtime-LICENSE.txt', 'dotnet-runtime-THIRD-PARTY-NOTICES.txt',
     'managed-application.json', 'uninstall.exe'})
 ROOT_DIRECTORIES = frozenset({'resources'})
-RESOURCE_NAMES = frozenset({'storage', 'postgres', 'speech', 'wechat', 'qq'})
+RESOURCE_NAMES = frozenset({'storage', 'postgres', 'speech', 'qq', 'qq-support'})
 REQUIRED_RESOURCES = ('storage', 'postgres')
 MANIFEST_RESOURCES = (('storage', 'Qiban.Storage.exe'), ('postgres', 'bin/postgres.exe'),
-                      ('speech', 'Qiban.Speech.exe'), ('wechat', 'Qiban.WeChatReader.exe'))
+                      ('speech', 'Qiban.Speech.exe'))
 VERSION_PATTERN = re.compile(r'\d+(\.\d+){1,3}')
 REPARSE = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
 sys.path.insert(0, str(PROBE))
@@ -236,6 +237,15 @@ def check_payload(directory):
         except Exception as failure:
             raise BuildError('installer_resource_mismatch',
                              f'组件资源 resources/qq 与固定版本不符：{failure}') from None
+    if 'qq-support' in resources:
+        from companion_qq.native_resources import matches, runtime_lock
+        from qiban.desktop_qq_components import SUPPORT_FILES
+        support = payload/'resources/qq-support'
+        license_file = PROBE/'upstream/node-24.15.0-LICENSE.txt'
+        if ('qq' in resources or {p.name for p in support.iterdir()} != SUPPORT_FILES | {'Node-LICENSE.txt'}
+                or (support/'Node-LICENSE.txt').read_bytes() != license_file.read_bytes()
+                or not all(matches(support/e['path'],e) for e in runtime_lock()['files'] if e['path'] in SUPPORT_FILES)):
+            raise BuildError('installer_resource_mismatch', 'QQ 本地导入组件与公开分发清单不符。')
     summary = {'files': identity['count'], 'bytes': identity['bytes'], 'exe_sha256': hashes[APP_EXE],
                'alias_sha256': hashes[ALIAS_EXE], 'build_record_sha256': hashes[MANIFEST],
                'present_resources': sorted(resources)}
@@ -295,11 +305,13 @@ def compile_setup(iscc, script, output, payload, version, record_sha256, identit
     if not iscc.is_file():
         raise BuildError('installer_iscc_missing', f'找不到 Inno Setup 编译器：{iscc}')
     output.mkdir(parents=True, exist_ok=True)
+    file_version = version + '.0' * (4 - len(version.split('.')))
     command = [str(iscc),
                f'--define=PayloadDir={_plain(payload)}',
                f'--define=OutputDir={_plain(output)}',
                f'--define=PayloadIdentity={_plain(identity_path)}',
                f'--define=Version={version}',
+               f'--define=FileVersion={file_version}',
                f'--define=ExpectedBuildRecordSha256={record_sha256}',
                f'--define=ExpectedPayloadIdentitySha256={identity_sha256}',
                '--no-ide-signtools', '--quiet-progress', str(script)]

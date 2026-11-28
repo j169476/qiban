@@ -34,13 +34,14 @@
 ; non-zero with an argument error; setup then refuses to overwrite the directory and says so,
 ; instead of inventing a pairing.
 ;
-; Compiled only through build_installer.py, which validates the payload and supplies six macros.
+; Compiled only through build_installer.py, which validates the payload and supplies these macros.
 ; Do not compile by hand: without them ISCC stops below.
 ;
 ;   PayloadDir                  assembled application directory (contains Qiban.exe)
 ;   OutputDir                   separate build output directory
 ;   PayloadIdentity             qiban-payload.json written by build_installer.py
 ;   Version                     Windows application release version
+;   FileVersion                 four-component Windows file version (defaults to Version)
 ;   ExpectedBuildRecordSha256   SHA-256 of that payload's desktop-build.json
 ;   ExpectedPayloadIdentitySha256  SHA-256 of that qiban-payload.json
 ;
@@ -58,6 +59,9 @@
 #endif
 #ifndef Version
   #error Version is required; compile through build_installer.py
+#endif
+#ifndef FileVersion
+  #define FileVersion Version
 #endif
 #ifndef ExpectedBuildRecordSha256
   #error ExpectedBuildRecordSha256 is required; compile through build_installer.py
@@ -103,7 +107,7 @@ AppName={#AppName}
 AppVersion={#Version}
 AppVerName={#AppName} {#Version}
 AppPublisher=栖伴
-VersionInfoVersion={#Version}
+VersionInfoVersion={#FileVersion}
 VersionInfoProductVersion={#Version}
 VersionInfoProductName={#AppName}
 VersionInfoDescription={#AppName} 安装程序
@@ -167,6 +171,7 @@ Source: "{#OutputDir}\{#PayloadManifestName}"; Flags: dontcopy
 
 [Icons]
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExeName}"
+Name: "{group}\配置栖伴 QQ 组件"; Filename: "{app}\{#AppExeName}"; Parameters: "--configure-qq"; Check: HasLocalQqImporter
 ; UNINSTALL: the Start Menu entry is the stable published alias (one byte-identical copy of the
 ; program), which only forwards to the application's own preparation page. The Windows application
 ; list still runs this setup's uninstaller, which opens that same page first (see InitializeUninstall).
@@ -602,10 +607,28 @@ end;
 
 // The file copy is done and the target directory now publishes this build. Only a paired upgrade
 // has files that the previous build published and this one does not; every other shape ends here.
+function HasLocalQqImporter: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\resources\qq-support\Node-LICENSE.txt'));
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Source: String;
+  ExitCode: Integer;
 begin
   if CurStep <> ssPostInstall then
     Exit;
+  if HasLocalQqImporter then
+  begin
+    Source := ExpandConstant('{param:QQSOURCE|}');
+    if Source = '' then Source := ExpandConstant('{app}\resources\qq');
+    if DirExists(Source) then
+      if not Exec(ExpandConstant('{app}\resources\storage\Qiban.Storage.exe'),
+          '--import-qq-runtime "' + Source + '"', ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode)
+          or (ExitCode <> 0) then
+        Log('Optional local QQ component import did not complete. Use the QQ setup shortcut to retry.');
+  end;
   if not UpgradeFinalizeNeeded then
     Exit;
   UpgradeFinalize;

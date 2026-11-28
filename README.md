@@ -1,44 +1,41 @@
 # 栖伴 Qiban
 
-栖伴是一套开源 AI 陪伴系统。项目将对话记忆和视频学习记录保存在本机，使角色在后续交流中能够引用早先的对话，并保留所学内容的来源。Windows 个人版提供本机会客室，并支持按需连接 QQ、微信和哔哩哔哩。
+栖伴是一套研究长期对话行为的开源陪伴系统。跨会话交流有两个不同的问题：角色能否记得一条信息，以及它此刻向谁说话、可以引用哪部分信息。栖伴分别记录原始事件、从事件中形成的记忆，以及对特定受众的使用范围。模型据此决定如何回复、是否联系另一会话，或在何时结束一件事。
 
 ![栖伴桌面端的像素小屋，分别呈现春日上午和冬季夜间的状态。](output/design-art/room-static-v1/readme-room.webp)
 
-## 仓库导航
+## 运行形态
 
-| 组件 | 用途与入口 |
+| 组件 | 1.2.0 提供的入口 |
 | --- | --- |
-| Windows 个人版 | 在本机使用会客室、管理记忆和学习记录。[首次使用](docs/GETTING_STARTED.md) · [构建指南](docs/DEVELOPMENT.md) · [版本说明](docs/RELEASE_NOTES.md) |
-| Ubuntu 后台 | 在 Ubuntu 24.04 容器中运行持久任务、索引文档，并通过合成会话验证 PostgreSQL 上的消息处理。[后台说明](platforms/linux/README.md) |
-| Windows 远程控制台 | 在 Windows 上通过 SSH 只读查看 Ubuntu 后台的运行状态和任务进度。[独立客户端使用说明](platforms/windows-remote/README.md) |
-| 共享核心 | Windows 个人版与 Ubuntu 后台共用的事件处理、会话授权和存储实现。[核心源码](src/companion_core/) |
+| Windows 个人版 | WebView2 桌面、会客室、QQ、哔哩哔哩、上下文工作台与本机 PostgreSQL。支持管理记忆、视频学习记录与备份。[安装与首次使用](docs/GETTING_STARTED.md) |
+| Ubuntu 平台桥接 | Ubuntu 24.04 amd64 软件包。QQ 与个人微信在已登录的 X11 桌面收发配对会话的文本。哔哩哔哩私信及评论回复复用 Windows 的连接器。桥接器可独立收件，操作者可从原事件回复。[安装与配置](platforms/linux/bridges/README.md) |
+| Linux 后台与 Windows 远程控制台 | 可在独立 Ubuntu 环境验证文档索引、角色调度与 PostgreSQL 的恢复行为。Windows 控制台经 SSH 读取运行状态，断开管理连接后，后台继续处理已入队的任务。[Ubuntu 后台](platforms/linux/README.md) · [远程控制台](platforms/windows-remote/README.md) |
 
-## Windows 个人版
+## 对话记忆与人物档案
 
-### 对话记忆与历史检索
+原话、摘要和人物事实分别存储。Windows 个人版在当前会话有权读取的历史中，结合关键词匹配与本地向量检索，找回措辞不同但含义相近的片段。群聊片段保留发言者；用户明确更正一项事实时，系统记录来源、生效时间和它替代的旧版本。这样既能回答“现在怎样称呼我”，也能追溯这一称呼从何而来。[历史检索](src/companion_core/hybrid_history.py) · [时序事实](src/companion_core/temporal_facts.py)
 
-Windows 安装包附带独立的 PostgreSQL 数据库，由栖伴在本机管理。系统分别保存聊天原文和人物记忆。生成回复前，检索范围限于当前会话有权读取的历史记录。关键词检索匹配原文用词，本地向量检索寻找含义相近的表达。系统综合两种排序，选取相关片段作为本轮回复的参考。[历史检索实现](src/companion_core/hybrid_history.py)
+本人认可的称呼和多位群友实际使用的称呼可以同时成立。检索时，系统先核对来源和当前受众，再把可用称呼及依据呈给模型。模型可以选其一，也可以省略称呼。同一人在另一个群中的资料范围单独判断。[称呼档案](src/companion_core/address_profile.py) · [受众与来源核对](src/companion_core/privacy.py)
 
-群聊片段保留发言者信息，以便区分同一话题下不同人的表述。在私聊中，当用户明确更正先前陈述的个人事实时，系统可记录新旧陈述之间的替代关系，并按生效时间判断哪条记录适用于当前对话。
+## 上下文、行动与投递
 
-### 视频材料与学习记录
+Windows 的上下文工作台将当前来信、人物设定、历史、工具和润色等组织为可编辑的方案。使用者可以关闭可选层，查看组合后的提示词、各阶段的输入结构和输出合同。最简方案生成一次正文。开启白话润色后，模型再处理一次草稿，收件人只收到定稿。资料分级属于独立的后台工作。[回复管线](src/companion_core/reply_pipeline.py) · [请求预览](src/companion_core/reply_preview.py)
 
-哔哩哔哩模块按学习目标选取视频材料，优先读取可用字幕。配置允许且本地媒体组件就绪时，模块还可对选定片段进行语音转写或画面抽样。保存知识记录时，系统一并记录视频来源与实际覆盖范围，便于核对结论所依据的材料。[视频材料处理](src/bili_assistant/video_material.py)
+角色使用普通会话消息和定时唤醒来组织多轮行动。选定收件人后，系统按照该收件人的可见范围重新组装材料。数据库分别记录模型的决定、连接器的实际提交和平台回执。发送后丢失回执时，系统保留结果不明状态，重启后按原动作编号核对，避免重复发送。[事项执行](src/companion_core/matter_runner.py) · [投递账本](src/companion_core/delivery.py)
 
-学习树按目标组织学习内容，支持缩放浏览和编辑笔记。树的布局在后台计算，对话生成无需等待布局完成。
+## 学习材料
 
-### 模型接入与数据边界
+聊天中的表达经验可以从获准会话中归纳，供后续回复参考。视频学习则以上游材料为依据。哔哩哔哩模块优先读取可用字幕，启用相应媒体组件后，可对选定片段转写或抽样画面。学习记录保存视频来源和实际覆盖的片段，使用者可以核对一次归纳依据的是哪些内容。[表达学习](src/companion_core/expression_learning.py) · [视频材料处理](src/bili_assistant/video_material.py)
 
-普通对话通过 OpenAI 官方的 Codex App Server 生成回复。用户在栖伴内登录具有 Codex 使用权益的 ChatGPT 账号，即可使用订阅所含额度，无需另填 API Key。可用模型、思考档位和用量限制取决于当前账号。[OpenAI 登录说明](https://developers.openai.com/codex/auth/) · [模型选择参考](docs/模型选择参考.md)
+## 数据与验证范围
 
-个人资料、聊天记录和备份保存在本机。使用云模型时，栖伴会将本轮回复所需的聊天片段、记忆及其他上下文发送给所选模型服务。[使用与隐私声明](docs/桌面声明.md)
+个人资料、会话账本和备份保存在运行栖伴的机器上。使用云模型时，本轮选入的上下文会发送给模型服务。Windows 个人版通过应用自己的授权直接请求 Responses。订阅授权的适用范围见使用指南。[模型接入与授权](docs/GETTING_STARTED.md) · [使用与隐私声明](docs/桌面声明.md)
 
-### 使用入口
+Ubuntu 的核心回归使用合成联系人、模型和接收端，可重复检验撤权、重启和重复收件。真实账号另行核对过 QQ 设备自聊、微信文件传输助手、哔哩哔哩私信和楼中楼的双向文本到达。QQ 与微信普通好友须在具体账号上逐一配对，群聊和附件尚未接入 Linux 桌面桥。Linux 平台桥的持续收件与真实云模型的无人值守回复属于不同的验证范围。[桥接范围](platforms/linux/bridges/README.md) · [合成会话验收](platforms/linux/core/README.md)
 
-本仓库提供源码，完整 Windows 安装程序在本地构建。安装后从开始菜单打开「栖伴」，免安装版从完整程序目录中的 `Qiban.exe` 启动。
+## 发行与许可
 
-首次使用时，在「模型与档位」登录账号，在「人物与记忆」设置角色，然后进入「会客室」开始对话。「平台与会话」用于连接其他平台，「统一监控台」显示各平台的运行状态。「上下文工作台」用于试算、保存和应用回复方案。[微信支持范围](docs/微信支持范围.md)
+Windows 安装程序、Ubuntu 软件包和校验和由 GitHub Releases 分发。[发行包](https://github.com/j169476/qiban/releases) · [版本说明](docs/RELEASE_NOTES.md) · [构建方法](docs/DEVELOPMENT.md)
 
-## 署名与许可
-
-开发者为 Ning_Yi和ta的龙娘。栖伴自有代码采用 MIT 许可，第三方组件遵循各自的许可条款，其中部分微信组件仅限非商业用途。[项目许可](LICENSE) · [第三方许可](THIRD_PARTY_NOTICES.md)
+开发者为 Ning_Yi和ta的龙娘。栖伴自有代码采用 MIT 许可，随附的第三方组件遵循各自的许可条款。[项目许可](LICENSE) · [第三方许可](THIRD_PARTY_NOTICES.md)

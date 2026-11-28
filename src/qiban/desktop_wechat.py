@@ -8,7 +8,9 @@ from companion_wechat.db_source import validate_checkpoint, validate_enrollment
 from companion_wechat.module import WeChatModule
 from companion_wechat.windows_version import unsupported_message, version_status
 
-SETUP = "desktop-wechat-source-v1"
+from .archived_account_settings import SETUP as SETUP
+from .archived_account_settings import enrollment_key, selection
+from .archived_account_settings import profile as _profile
 
 
 async def detect_accounts(resources):
@@ -35,10 +37,6 @@ async def detect_accounts(resources):
         raise AssistantError(exc.code, "无法核验当前登录账号，请确认微信已登录后重新检测") from None
     finally:
         await worker.close()
-
-
-def enrollment_key(installation):
-    return "wechat-db-enrollment:" + stable_key("logical-account",collector_account(installation))
 
 
 async def account_details(manager, request, login):
@@ -124,34 +122,11 @@ async def verify_targets(manager, request, login, expected, targets):
     return await _contact_request(manager, request, login, expected, "setup_verify", targets=targets)
 
 
-def _legacy(store, installation, db=None):
-    setup = store.state(SETUP, db=db)
-    snapshot = store.state(enrollment_key(installation), db=db) if setup else None
-    if snapshot and snapshot["enrollment"]["account_id"] == setup["identity"]:
-        return snapshot["enrollment"]["self_username"]
-
-
-def selection(store, installation, db=None):
-    key = stable_key("desktop-wechat-selection", installation)
-    value = store.state(key, db=db)
-    if value is not None:
-        return value
-    old = _legacy(store, installation, db)
-    return {"revision": 0, "selected": old, "accounts": [old] if old else []}
-
-
 def save_selection(store, installation, login, old, db):
     value = {"revision": old["revision"] + 1, "selected": login,
              "accounts": sorted(set(old["accounts"]) | {login})}
     store.set_state(stable_key("desktop-wechat-selection", installation), value, db)
     return value
-
-
-def _profile(store, installation, login, db=None):
-    if login == _legacy(store, installation, db):
-        return installation, SETUP
-    scoped = stable_key("desktop-wechat-profile", installation, login)
-    return scoped, scoped
 
 
 def selected_collector(store, installation):

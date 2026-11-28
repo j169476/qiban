@@ -141,6 +141,7 @@
   selected:row=>chosen.has(row.id),toggle:(row,on)=>{if(on)chosen.set(row.id,{kind:row.kind,title:row.name||row.nickname||row.alias||row.id});else chosen.delete(row.id);summary();render();},sync:()=>syncDirectory(),groupSettings:row=>window.QibanGroupModes?.open('wechat',row.id)
  });
  async function syncDirectory(){
+  if(document.getElementById('wechat-bridge-guide'))return;
   return work(async live=>{
    picker.status.textContent='正在同步名单…';
    const active=await call('wechat.profiles',{});if(!live())return;

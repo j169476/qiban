@@ -150,13 +150,13 @@ class ContinuousAdapter(RoleAdapter):
             Capability("conversation.end", "仅群聊：话题结束或转向无关讨论时，停止本轮参与，等待再次@或引用。不会发消息。", obj({}))]
 
     @asynccontextmanager
-    async def decision_material(self, event, *, guard):
+    async def decision_material(self, event, *, guard, omitted_events=()):
         from companion_core.media_budget import prepare_unread
 
         guard()
         self.session.check_event(event)
         record, run = self.session._active()
-        media = prepare_unread(self.store, self.merged, event)
+        media = prepare_unread(self.store, self.merged, event, omitted_events=omitted_events)
         guard()
         yield {"context": {**self.session.participation.context(record["admissions"][event.id]["ticket"], run["generation"]),
                            "media_budget": media},
@@ -321,8 +321,9 @@ class WeChatModule:
         return self.delegate.workflow(core)
 
     @asynccontextmanager
-    async def decision_material(self, event, *, guard):
-        async with self.delegate.decision_material(event, guard=guard) as material:
+    async def decision_material(self, event, *, guard, omitted_events=()):
+        options = {"omitted_events": omitted_events} if omitted_events else {}
+        async with self.delegate.decision_material(event, guard=guard, **options) as material:
             yield material
 
     async def read(self, reference):

@@ -381,8 +381,9 @@ async def test_topic_end_is_local_action_and_private_cannot_end_group(env):
     assert result[0]["action"]["receipt"]["participation_ended"]
     assert len(env.provider.sent) == 1
     assert await handle(env, incoming(3, group=True)) == []
-    result = await handle(env, incoming(4))
-    assert result[0]["action"]["status"] == "cancelled" and len(env.provider.sent) == 1
+    with pytest.raises(AssistantError) as refused:
+        await handle(env, incoming(4))
+    assert refused.value.code == "model_output_invalid" and len(env.provider.sent) == 1
 
 
 @pytest.mark.asyncio

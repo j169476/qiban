@@ -105,19 +105,20 @@ def _data(response):
     if not isinstance(body, dict) or type(body.get("code")) is not int:
         raise AssistantError("login_response_invalid", "B站登录响应格式异常，请稍后重新运行 login")
     if body["code"] != 0:
-        raise AssistantError("login_rejected", f"B站登录接口返回错误码 {body['code']}，请稍后重试")
+        error = AssistantError("login_rejected", f"B站登录接口返回错误码 {body['code']}，请稍后重试")
+        error.diagnostics = {"bili_code": body["code"]}
+        raise error
     if not isinstance(body.get("data"), dict):
         raise AssistantError("login_response_invalid", "B站登录响应缺少数据，请稍后重新运行 login")
     return body["data"]
 
 
-class WebQrLogin:
+class WebLoginResponse:
+    """Validate the Bilibili response to this application's own sign-in request."""
+
     def __init__(self, client, credential_factory=None):
         self.client = client
         self.credential_factory = credential_factory
-        self._key = None
-        self._qr = None
-        self._credential = None
 
     async def _get(self, url, **kwargs):
         _checked_url(url)
@@ -134,33 +135,7 @@ class WebQrLogin:
             )
         return response
 
-    async def generate_qrcode(self):
-        response = await self._get(GENERATE_URL, params={"source": "main-fe-header"})
-        data = _data(response)
-        if not isinstance(data.get("qrcode_key"), str) or not data["qrcode_key"]:
-            raise AssistantError("login_response_invalid", "B站登录响应缺少二维码标识")
-        url = data.get("url")
-        _checked_url(url, QR_HOSTS)
-        self._key = data["qrcode_key"]
-        qr = qrcode.QRCode()
-        qr.add_data(url)
-        self._qr = qr
-
-    def get_qrcode_terminal(self):
-        if self._qr is None:
-            raise AssistantError("qr_not_ready", "二维码尚未生成")
-        output = StringIO()
-        self._qr.print_ascii(out=output, invert=True)
-        return output.getvalue()
-
-    def get_qrcode_png(self):
-        if self._qr is None:
-            raise AssistantError("qr_not_ready", "二维码尚未生成")
-        output = BytesIO()
-        self._qr.make_image().save(output, format="PNG")
-        return output.getvalue()
-
-    async def _resolve_credential(self, data, response):
+    async def credential_from_response(self, data, response):
         values = _response_cookies(response)
         url = data.get("url")
         if not _complete(values) and url:
@@ -190,6 +165,40 @@ class WebQrLogin:
         validate_credential(credential, "login_credentials_incomplete")
         return credential
 
+
+class WebQrLogin(WebLoginResponse):
+    def __init__(self, client, credential_factory=None):
+        super().__init__(client, credential_factory)
+        self._key = None
+        self._qr = None
+        self._credential = None
+
+    async def generate_qrcode(self):
+        response = await self._get(GENERATE_URL, params={"source": "main-fe-header"})
+        data = _data(response)
+        if not isinstance(data.get("qrcode_key"), str) or not data["qrcode_key"]:
+            raise AssistantError("login_response_invalid", "B站登录响应缺少二维码标识")
+        url = data.get("url")
+        _checked_url(url, QR_HOSTS)
+        self._key = data["qrcode_key"]
+        qr = qrcode.QRCode()
+        qr.add_data(url)
+        self._qr = qr
+
+    def get_qrcode_terminal(self):
+        if self._qr is None:
+            raise AssistantError("qr_not_ready", "二维码尚未生成")
+        output = StringIO()
+        self._qr.print_ascii(out=output, invert=True)
+        return output.getvalue()
+
+    def get_qrcode_png(self):
+        if self._qr is None:
+            raise AssistantError("qr_not_ready", "二维码尚未生成")
+        output = BytesIO()
+        self._qr.make_image().save(output, format="PNG")
+        return output.getvalue()
+
     async def check_state(self):
         if self._credential is not None:
             return QrState.DONE  # A successful QR key is single-use; never poll it again.
@@ -205,7 +214,7 @@ class WebQrLogin:
             return waiting[code]
         if code != 0:
             raise AssistantError("login_rejected", f"B站扫码登录返回错误码 {code}，请重新运行 login")
-        self._credential = await self._resolve_credential(data, response)
+        self._credential = await self.credential_from_response(data, response)
         return QrState.DONE
 
     def get_credential(self):

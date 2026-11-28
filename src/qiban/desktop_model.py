@@ -20,7 +20,7 @@ class DesktopModel:
     # Protocol support, not a claim that every model/account has web entitlement.
     supported_native = frozenset({'web'})
 
-    def __init__(self, broker, *, executable, web_transport=None):
+    def __init__(self, broker, *, executable=None, web_transport=None):
         self.broker, self.executable = broker, executable
         self.catalog = ModelCatalog(broker)
         # Offline test seam for the direct web route; None uses the official HTTPS client.
@@ -45,7 +45,10 @@ class DesktopModel:
             if await asyncio.to_thread(wanted):
                 await self._refresh_account()
 
-    async def generate(self, instructions, context, output_schema, images=(), *, native=None,
+    async def generate_role(self, instructions, context, output_schema, images=(), **options):
+        return await self.generate(instructions, context, output_schema, images, role_request=True, **options)
+
+    async def generate(self, instructions, context, output_schema, images=(), *, native=None, role_request=False,
                        store, policy, guard, phase=lambda value: None):
         if native is not None and native not in self.supported_native:
             raise AssistantError('model_capability_unavailable', '此订阅执行入口不支持该原生工具。')
@@ -74,19 +77,19 @@ class DesktopModel:
                 self.broker.check_model_access(access)
 
             with measure(store, current_stage(), kind='model') as observation:
-                if native == 'web':
-                    # Approved exception: web-research steps use the existing SIWC
-                    # authorization directly; every other step stays on app-server.
+                if native == 'web' or role_request:
                     from companion_codex.plan_web import generate as generate_web
 
                     return await generate_web(instructions, context, output_schema, images,
                         policy=policy, guard=check, phase=phase, observation=observation,
                         access=access, model=model, reasoning_effort=effort,
-                        transport=self.web_transport, service_tier=tier)
+                        transport=self.web_transport, service_tier=tier, web=native == "web")
                 from companion_codex.app_server import generate
+
+                from .desktop_codex import executable
 
                 return await generate(instructions, context, output_schema, images,
                     native=native,
                     store=store, policy=policy, guard=check, phase=phase, observation=observation,
                     model=model, reasoning_effort=effort,
-                    plan_access_token=access.access_token, executable=self.executable, service_tier=tier)
+                    plan_access_token=access.access_token, executable=self.executable or executable(), service_tier=tier)

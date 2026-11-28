@@ -8,7 +8,7 @@
 <dialog id="public-reader" aria-labelledby="reader-title">
 <div class="reader-head"><h1 id="reader-title" tabindex="-1">支持</h1><button type="button" id="reader-back" class="secondary">返回</button></div>
 <div class="reader-choices" id="reader-choices" role="group" aria-label="支持内容">
-<button type="button" data-reader-part="wechat" aria-pressed="true">微信版本</button>
+<button type="button" data-reader-part="wechat" aria-pressed="true">微信接入</button>
 <button type="button" data-reader-part="costs" aria-pressed="false">耗时与积分</button></div>
 <article id="reader-body" aria-labelledby="reader-title" tabindex="0"></article>
 </dialog>
@@ -232,7 +232,9 @@
 <p id="qq-targets-summary" role="status"></p><p id="qq-targets-preview" role="status"></p>
 <p class="note">保存后使用这份名单。要清空名单，请清空好友和群聊两栏后保存。</p>
 <p id="qq-targets-notice" role="status" aria-live="polite"></p></section>
-<section class="card" id="audience-panel" hidden data-nav-page="platforms" data-platform-pane="wechat"><h2>微信账号</h2>
+<section class="card" id="wechat-bridge-guide" data-nav-page="platforms" data-platform-pane="wechat"><h2>个人微信</h2>
+<p>在已登录微信的 Ubuntu 桌面运行 <code>qiban-bridges</code>，可配对文件传输助手或已核实的文字私聊。Windows 个人版中已有的微信记忆仍可在「人物与记忆」按原权限查看。</p></section>
+<section class="card" id="audience-panel" hidden data-nav-page="platforms" data-platform-pane="legacy"><h2>微信账号</h2>
 <p id="audience-versions" class="note" hidden></p>
 <button id="audience-client-login" class="secondary">打开微信登录（手机确认 / 扫码）</button>
 <select id="audience-platform" hidden aria-label="回复范围平台"><option value="qq">QQ</option><option value="wechat">微信</option></select>
@@ -243,7 +245,7 @@
 <select id="audience-login"></select> <button id="audience-select" class="secondary">使用此账号</button>
 </div>
 </section>
-<section class="card" id="audience-directory-panel" data-nav-page="platforms" data-platform-pane="wechat"><h2>好友与群 · 回复名单</h2><div id="audience-directory" hidden><div id="audience-contact-picker"></div><button id="audience-verify">核验所选会话</button>
+<section class="card" id="audience-directory-panel" data-nav-page="platforms" data-platform-pane="legacy"><h2>好友与群 · 回复名单</h2><div id="audience-directory" hidden><div id="audience-contact-picker"></div><button id="audience-verify">核验所选会话</button>
 <button id="audience-read-list" class="secondary" hidden>读取已保存名单</button>
 <button id="audience-save-list">保存回复名单</button>
 <p>删好友或退群会暂停回复；重新核实关系后从新消息继续。</p>
@@ -251,7 +253,7 @@
 <button id="audience-remove-one" class="secondary">移出勾选</button>
 <p id="audience-selection-info" role="status"></p></div>
 </section>
-<section class="card conversation-controls" id="group-modes-panel" data-nav-page="platforms" data-platform-pane="qq wechat">
+<section class="card conversation-controls" id="group-modes-panel" data-nav-page="platforms" data-platform-pane="qq">
 <h2>群聊行为</h2><p class="note" data-scope></p>
 <p role="status" data-notice></p><div data-items></div>
 <div class="actions"><button type="button" class="secondary" data-refresh disabled>刷新群设置</button><button type="button" class="secondary" data-prev hidden>上一页</button><button type="button" class="secondary" data-next hidden>下一页</button><button type="button" class="secondary" data-all hidden>查看全部群</button></div>
@@ -418,7 +420,7 @@
 <div id="relation-claims-history"></div>
 </section>
 <section class="card" data-nav-page="persona" data-persona-pane="sharing"><div class="help-heading"><h2>共享详情与说明</h2><details class="help"><summary aria-label="共享详情说明">i</summary><div class="help-body">查看这条资料的共享对象和用途。</div></details></div><div id="sharing-detail"></div></section>
-<section class="card" id="audience-scope-panel" hidden data-nav-page="platforms" data-platform-pane="qq wechat"><h2>当前回复范围</h2>
+<section class="card" id="audience-scope-panel" hidden data-nav-page="platforms" data-platform-pane="qq"><h2>当前回复范围</h2>
 <button id="audience-load" class="secondary">查看当前账号的范围</button><p id="audience-status" role="status"></p>
 <div id="audience-actions" hidden><div class="actions"><button id="audience-private" class="secondary">允许所有好友</button> <button id="audience-group" class="secondary">允许所有群</button></div></div>
 <div id="audience-preview" hidden><p role="alert" id="audience-warning"></p><div class="actions"><button id="audience-confirm"></button> <button id="audience-cancel" class="secondary">取消</button></div></div>

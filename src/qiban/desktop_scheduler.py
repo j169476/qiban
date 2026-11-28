@@ -356,7 +356,7 @@ class DesktopScheduler:
         if not paused and not run.get("reply_test"):
             for adapter in adapters:
                 if getattr(core.store, "backend", None) == "postgres" and hasattr(adapter, "account"):
-                    await core.role.wake(adapter,self.runtime.cores)
+                    await core.role.wake(adapter, self.runtime.cores, combine_recipients=True)
                     from companion_core.group_learning import tick as learn_from_group
                     await learn_from_group(core, platform, adapter.account)
             if getattr(core.store, "backend", None) == "postgres":

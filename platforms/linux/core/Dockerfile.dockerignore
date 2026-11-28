@@ -6,4 +6,5 @@
 !platforms/linux/core/core_control.py
 !platforms/linux/core/dialogue_service.py
 !platforms/linux/core/dialogue_store.py
+!platforms/linux/core/local_role_model.py
 !platforms/linux/core/requirements.txt

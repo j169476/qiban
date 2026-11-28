@@ -129,9 +129,12 @@ class CoreScheduler(Scheduler):
 
     async def model(self, instructions, context, output_schema, images=(), *, native=None, guard=None):
         self.alive()
-        from companion_core import expression_learning, expression_patterns
+        from companion_core import context_workspace, expression_learning, expression_patterns, reply_pipeline
         from companion_core.contracts import stable_key
         from companion_core.public_workspace import PublicWorkspace
+        pinned = context_workspace.revision(self.core.store)
+        config = pinned["config"]
+        public_action = "video_topics" in output_schema.get("properties", {})
 
         training_source = None
         if isinstance(self.engine.store, PublicWorkspace):
@@ -160,12 +163,11 @@ class CoreScheduler(Scheduler):
                     expression_learning.observe(self.core.store, "bilibili", video["bvid"], video["bvid"], transcript, db)
                     evidence.append(video["bvid"])
                     scene.extend((video.get("title", ""), transcript[:800]))
-            if evidence and "video_topics" in output_schema.get("properties", {}):
+            if evidence and public_action and reply_pipeline.enabled(config, "growth"):
                 training_source = stable_key("public-expression", self.engine.account, sorted(evidence))
                 output_schema = {**output_schema, "properties": {**output_schema["properties"],
                                  "expression_signal": expression_patterns.OPTIONAL}}
                 context = {**context, "shared_expression": expression_learning.context(self.core.store, " ".join(scene))}
-                instructions += " shared_expression 为通用表达建议，服从基础人设和当下语境。" + expression_patterns.PROMPT
             previous_guard = guard
 
             def guard():
@@ -173,8 +175,17 @@ class CoreScheduler(Scheduler):
                 if previous_guard:
                     previous_guard()
 
+        if public_action:
+            context = {**context, "persona": context.get("persona", context.get("config", {}).get("persona", {}))}
+            settings = context_workspace.policy(self.core.store.read("companion")["data"], pinned)
+            context_workspace.apply_guidance(context, pinned, "public")
+            instructions, context, _ = reply_pipeline.prepare(config, "public_action", context, output_schema, settings)
+            if not reply_pipeline.enabled(config, "files"):
+                images = ()
         result = await self.core.model(instructions, context, output_schema, images,
                                        native=native, guard=guard, phase=self.phase)
+        if public_action:
+            self.reply_workspace = pinned
         if training_source:
             decision = result["result"] if native else result
             signal = decision.pop("expression_signal", None)
@@ -183,6 +194,17 @@ class CoreScheduler(Scheduler):
                     guard()
                     expression_patterns.record(self.core.store, training_source, signal, db)
         return result
+
+    async def polish_action(self, action, guard):
+        from companion_core import context_workspace, reply_pipeline
+        kind, payload = action
+        if kind not in {"reply", "comment", "dm_reply", "dynamic"} or not payload.get("text", "").strip():
+            return action
+        pinned = self.reply_workspace
+        settings = context_workspace.policy(self.core.store.read("companion")["data"], pinned)
+        text = await reply_pipeline.polish(self.core, pinned["config"], settings, payload["text"],
+                                          "private" if kind == "dm_reply" else "public", guard, maximum=1000)
+        return kind, {**payload, "text": text}
 
 
 def companion(engine, model=None):

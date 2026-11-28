@@ -43,11 +43,11 @@ class RuntimeHost:
 
 
 class OwnedCompanion(Companion):
-    def __init__(self, store, model, host, adapters, *, run_key):
+    def __init__(self, store, model, host, adapters, *, run_key, role_requests=True):
         if run_key=="core-run:bilibili" and host.runtime.management.bili and len(adapters)==1:
             from .desktop_bili_policy import BiliRuntimeStore
             store = BiliRuntimeStore(store,adapters[0].account)
-        super().__init__(store,model,host,adapters,run_key=run_key)
+        super().__init__(store,model,host,adapters,run_key=run_key,role_requests=role_requests)
         self.role.cores = host.runtime.cores
 
     def start(self, *, read_only=False, reply_test=None):

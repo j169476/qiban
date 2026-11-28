@@ -24,7 +24,8 @@ class DesktopManualTasks:
         # the app lock and every account/platform check keep the current owner.
         self.actor = self.manager.room_actor()
         self.conversation = 'desktop-manual:' + self.actor.scope
-        self.core = OwnedCompanion(self.store, runtime.platform_model('local'), RuntimeHost(runtime, 'manual'), (), run_key=RUN)
+        self.core = OwnedCompanion(self.store, runtime.platform_model('local'), RuntimeHost(runtime, 'manual'), (),
+                                   run_key=RUN, role_requests=False)
         self.current = None
         self.runner = TaskRunner(SimpleNamespace(store=self.store, core=self.core, admin=self.manager.admin),
                                  private_video=self.read_video)
@@ -256,7 +257,7 @@ class DesktopManualTasks:
         if connector is None:
             raise AssistantError('task_connector', '请先登录 B 站账号。')
         core = OwnedCompanion(BiliRuntimeStore(self.store, connector.account), self.runtime.platform_model('local'),
-            RuntimeHost(self.runtime, 'manual-video'), [connector], run_key='core-run:manual-video')
+            RuntimeHost(self.runtime, 'manual-video'), [connector], run_key='core-run:manual-video', role_requests=False)
         try:
             run = core.start()
             def check():

@@ -275,6 +275,8 @@ class BilibiliWorkflow:
         deferred, outcome = set(), "no_reply"
         if action:
             try:
+                if hasattr(self.scheduler, "polish_action"):
+                    action = await self.scheduler.polish_action(action, lambda: verify_decision_context(engine.store, decision))
                 prepared = engine.prepare(*action, retry_unsent=True)
                 result = await engine.execute(prepared["id"], guard=lambda: verify_decision_context(engine.store, decision))
                 engine.store.audit("learning", {"event": "action_result", **result})

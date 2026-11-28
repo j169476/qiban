@@ -23,7 +23,7 @@ from .storage import atomic_write, read_reply_configurations, utcnow
 
 
 class Companion(RelationshipUpdates):
-    def __init__(self, store, model, host, adapters=(), clock=None, *, run_key="core-run"):
+    def __init__(self, store, model, host, adapters=(), clock=None, *, run_key="core-run", role_requests=True):
         from .hybrid_history import HybridHistory
 
         self.history_ranker = HybridHistory.configured()
@@ -32,6 +32,7 @@ class Companion(RelationshipUpdates):
         self.run_key = run_key
         self.store, self.host = store, host
         self.decisions = DecisionService(model)
+        self.role_requests = role_requests
         self.platforms = PlatformRegistry(adapters)
         self.identities = IdentityService(store)
         self.clock = clock or (lambda: datetime.now(timezone.utc))
@@ -164,7 +165,7 @@ class Companion(RelationshipUpdates):
 
         from .privacy import mask
         result = await self.decisions.generate(instructions, mask(context), schema, images,
-                                               store=self.store, policy=policy, native=native,
+                                               store=self.store, policy=policy, native=native, role_request=self.role_requests,
                                                guard=alive, phase=phase or (lambda value: None))
         alive()
         return result
@@ -173,7 +174,8 @@ class Companion(RelationshipUpdates):
         self.guard()
         return budget.remaining(self.store, self.store.read("policy")["data"], self.clock())
 
-    async def prepare_backlog(self, base, source_events, instructions, schema, *, guard, history_status=None):
+    async def prepare_backlog(self, base, source_events, instructions, schema, *, guard, history_status=None,
+                              workspace=None):
         """Trusted batch coordinator supplies the same access guard as final reply.
 
         Preparation does not acknowledge messages or authorize sending. Every
@@ -209,12 +211,17 @@ class Companion(RelationshipUpdates):
                     adapter.validate_event(Event.from_dict(row['event']))
 
         async def generate(prompt, material, output):
+            prompt, material, _ = reply_pipeline.prepare(pinned["config"], "compact", material, output, {})
             return await self.model(prompt, material, output, guard=check,
                                     interactive=bool(getattr(adapter, 'interactive', False)))
 
         check()
+        from . import context_workspace, reply_pipeline
+        pinned = workspace or context_workspace.revision(self.store)
         return await BacklogContext(self.store, generate=generate, guard=check).prepare(
-            base, rows, settings['data'], instructions, schema, history_status=history_status)
+            base, rows, context_workspace.policy(settings["data"], pinned), instructions, schema,
+            history_status=history_status, summary_prompt=reply_pipeline.instructions(pinned["config"], "compact"),
+            allow_summary=reply_pipeline.enabled(pinned["config"], "summary"))
 
     async def cycle(self, *, receive=True):
         from .orchestration import Stage, Workflow, run_cycle
@@ -279,18 +286,26 @@ class Companion(RelationshipUpdates):
                               config_token=delivery.config_token(self.store)) if allows(run, event)]
 
     @timed("identity.review")
-    async def _identity_review(self, event, batch_events=()):
+    async def _identity_review(self, event, batch_events=(), config=None):
+        from . import reply_pipeline
         from .governance import enabled
+        if config is None:
+            from .context_workspace import revision
+            config = revision(self.store)["config"]
+
+        async def generate(prompt, material, schema, **options):
+            prompt, material, _ = reply_pipeline.prepare(config, "identity", material, schema, {})
+            return await self.model(prompt, material, schema, **options)
 
         if enabled(self.store):
             if self.remaining_model_calls() < 2:
                 return
             governed = self.governed_context(event)
             request = governed.authority.for_event(event, purpose="maintenance")
-            return await self.identities.review(event.actor, self.model, self.guard,
+            return await self.identities.review(event.actor, generate, self.guard,
                                                 maintenance=(governed.access, request),
                                                 triggers=batch_events or (event,))
-        return await self.identities.review(event.actor, self.model, self.guard)
+        return await self.identities.review(event.actor, generate, self.guard)
 
     @timed("memory.recall")
     def memory_context(self, event, *, dependencies=None):
@@ -383,9 +398,11 @@ class Companion(RelationshipUpdates):
 
     @timed("memory.recall")
     async def governed_memory(self, governed, event, relationship_id, run, configurations, event_version,
-                              *, query=None, source_events=()):
+                              *, query=None, source_events=(), workspace=None):
         """Reuse scoped Codex query plans before ranking the authorized corpus."""
+        from . import context_workspace, reply_pipeline
         from .recall_routing import resolve
+        workspace = workspace or context_workspace.revision(self.store)
 
         sources = source_events or [event]
         pins = events.versions(self.store, (source.id for source in sources))
@@ -404,6 +421,10 @@ class Companion(RelationshipUpdates):
             if any(current[key] != pinned for key, pinned in pins.items()):
                 raise AssistantError("context_changed", "查询扩写期间批次来源已变化")
             governed.access.revalidate(lease)
+            if event.visibility == "group":
+                from .privacy import require_raw
+
+                require_raw(self.store, governed.request, ("event/" + s.id for s in sources if s.id != event.id))
             if (current[event.id] != event_version
                     or any(self.store.version(kind) != value["version"] for kind, value in configurations.items())):
                 raise AssistantError("context_changed", "查询扩写期间来源或配置已变化")
@@ -413,7 +434,8 @@ class Companion(RelationshipUpdates):
             from .observability import stage
 
             with stage("recall.expand"):
-                return await self.model(instructions, material, schema, guard=guard,
+                prompt, material, _ = reply_pipeline.prepare(workspace["config"], "recall", material, schema, {})
+                return await self.model(prompt, material, schema, guard=guard,
                                         interactive=bool(getattr(adapter, "interactive", False)))
 
         readable = governed.repository.readable_resources(governed.access, governed.request)
@@ -436,8 +458,9 @@ class Companion(RelationshipUpdates):
             eligible = history_count > settings.get("conversation_context_turns", 24)
             history_only = eligible
         plan = await resolve(self.store, query,
-            scope="governed:" + governed.request.actor + ":" + event.thread + ":" + event.visibility,
-            uids=[relationship_id], eligible=eligible, local_history=history_only,
+            scope="governed:" + governed.request.actor + ":" + event.thread + ":" + event.visibility + ":" + workspace["version"],
+            uids=[relationship_id], eligible=eligible and reply_pipeline.enabled(workspace["config"], "recall"),
+            local_history=history_only,
             remaining=self.remaining_model_calls(), generate=generate, guard=guard, clock=self.clock)
         references = [ref for ref in plan["references"] if ref["kind"] + "/" + ref["id"] in readable]
         memory = governed.memory(query, uids=[relationship_id], queries=plan["queries"], references=references)
@@ -459,9 +482,12 @@ class Companion(RelationshipUpdates):
                                  "conversation_turns", key, sources=["event/" + event.id])) if governed else None)
 
     async def respond(self, event, run):
-        from . import context_workspace
+        from . import context_workspace, reply_pipeline
 
         workspace = context_workspace.revision(self.store)
+        config = workspace["config"]
+        def uses(layer):
+            return reply_pipeline.enabled(config, layer)
         from .reply_trace import point
         point("workspace", version=workspace["version"])
         timing_phase("reply.precheck")
@@ -516,7 +542,20 @@ class Companion(RelationshipUpdates):
             from .action_budget import require
 
             require(self, adapter)
-        await self._identity_review(event, batch_events)
+        # Keep the complete batch for local receipts. Only its readable members can
+        # supply raw text, query terms, matter evidence or attachment candidates.
+        omitted_events = set()
+        if governed and batch and event.visibility == "group":
+            from .privacy import raw_allowed
+
+            for source in batch_events:
+                key = "event/" + source.id
+                if source.id != event.id and (not governed.access.can_read(governed.request, key)
+                                              or not raw_allowed(self.store, governed.request, key)):
+                    omitted_events.add(source.id)
+            batch_events = [s for s in batch_events if s.id not in omitted_events]
+        if uses("relations"):
+            await self._identity_review(event, batch_events, config)
         timing_phase("context.build")
         configurations = read_reply_configurations(self.store)
         persona, policy, companion = (configurations[kind] for kind in ("persona", "policy", "companion"))
@@ -526,7 +565,9 @@ class Companion(RelationshipUpdates):
         relationship_version = relationship["version"] if relationship else None
         memory_sources = {}
         history_ranker = self.history_ranker
-        if governed:
+        if not (uses("memory_records") or uses("catalog")):
+            memory, recall_queries = {"records": [], "catalog": []}, ()
+        elif governed:
             query = None
             if batch and event.visibility == "group":
                 from .backlog_context import group_tail, snapshots
@@ -535,7 +576,7 @@ class Companion(RelationshipUpdates):
                 query = "\n".join(unit["text"] for unit in selected)
             memory, recall_queries = await self.governed_memory(
                 governed, event, relationship_id, run, configurations, receipt["version"],
-                query=query, source_events=batch_events)
+                query=query, source_events=batch_events, workspace=workspace)
         else:
             memory, recall_queries = self.memory_context(event, dependencies=memory_sources), ()
         identity = ({"identity": {"actor": asdict(event.actor)}, "person_profile": {}, "dependency": None}
@@ -548,6 +589,8 @@ class Companion(RelationshipUpdates):
                   all(source.actor == event.actor for source in batch_events) else None)
 
         def read_conversation():
+            if not (uses("history") or uses("summary")):
+                return {"turns": [], "recalled": [], "summary": None}
             options = dict(query=event.text, queries=recall_queries, ranker=history_ranker, current_sender=sender)
             if governed:
                 return governed.conversation(scope["account"], tid, **options)
@@ -567,18 +610,19 @@ class Companion(RelationshipUpdates):
                    "conversation": conversation,
                    "identity": identity["identity"], "person_profile": identity["person_profile"],
                    "identity_evidence": [events.get(self.store, event.id)],
-                   "capabilities": [c.as_dict() for c in capabilities],
                    "runtime": {"read_only": run["read_only"]},
                    "relationship_updates": {"enabled": companion["data"]["auto_relationships"],
                                             "locked": bool(relationship and relationship["data"]["locked"])}}
-        context.update(governed.persona_context() if governed else {"persona": persona["data"]})
+        if uses("persona") or uses("memory_records"):
+            context.update(governed.persona_context() if governed else {"persona": persona["data"]})
         from . import expression_learning, role_actions, role_matters
         activity = None
         if governed and event.platform in {"bilibili", "wechat", "qq", "local"}:
-            context["shared_expression"] = expression_learning.context(self.store, event.text)
-            if event.visibility == "private" or event.platform=="bilibili" and event.visibility=="public":
+            if uses("growth"):
+                context["shared_expression"] = expression_learning.context(self.store, event.text)
+            if uses("growth") and (event.visibility == "private" or event.platform=="bilibili" and event.visibility=="public"):
                 context["expression_choices"] = {k: v[0] for k, v in expression_learning.HABITS.items()}
-            if (getattr(self.store, "backend", None) == "postgres" and not run["read_only"]
+            if (uses("tools") and getattr(self.store, "backend", None) == "postgres" and not run["read_only"]
                     and not run.get("reply_test")):
                 try:
                     basis = role_matters.authority(self.store, event, adapter, outbound=False)
@@ -598,12 +642,13 @@ class Companion(RelationshipUpdates):
                     activity = contacts, cursor, waiting
                     context["role_activity"] = {"contacts": choices, "more_contacts": bool(cursor),
                                                 "waiting": waiting, "now": self.clock().isoformat()}
+                    if not basis:
+                        context["role_activity"]["timers_only"] = True
                     capabilities = role_actions.capabilities(capabilities, contacts)
-                    context["capabilities"] = [cap.as_dict() for cap in capabilities]
                     governed.fragment_pins.extend(pins)
                     if pins:
                         governed.guards.append(lambda deps=pins: role_actions.privacy.check_projection(self.store, event, deps))
-            if getattr(self.store,"backend",None)=="postgres":
+            if uses("memory_records") and getattr(self.store,"backend",None)=="postgres":
                 from .privacy import check_projection, project
                 fragments, pins = project(self.store,event)
                 if fragments:
@@ -620,19 +665,64 @@ class Companion(RelationshipUpdates):
                 "is_owner": person_match, "identity_basis": "selected_person",
                 "meaning": "只指当前消息发送者。基础关系是管理员设定，不是互动历史，不授予权限，也不适用于群内其他发送者。"}
         facts = None
-        if governed and event.visibility == "private":
+        if governed and event.visibility == "private" and uses("memory_records"):
             from .temporal_facts import PersonalFacts
 
             facts = PersonalFacts(governed, event, self.clock)
             context["personal_facts"] = facts.context()
+            if uses("relations"):
+                from .address_names import LABEL, usage
+                names = {}
+                for item in context["personal_facts"]["items"]:
+                    if item["attribute"] != "preferred_name" or item["status"] not in {"active", "disputed"}:
+                        continue
+                    rank = item.get("name_usage") or usage(item["quote"], "private")
+                    names.setdefault(rank, set()).add(item["value"])
+                candidates = names.get("private", names.get("general", set()))
+                # An omitted conflicting header must not make the displayed subset look unique.
+                visible_name_ids = {item["id"] for item in context["personal_facts"]["items"]
+                                    if item["attribute"] == "preferred_name"}
+                complete = all(header["id"] in visible_name_ids for header in facts.headers
+                               if header["attribute"] == "preferred_name"
+                               and facts.states[header["id"]] in {"active", "disputed"})
+                if complete and len(candidates) == 1:
+                    value = next(iter(candidates))
+                    if LABEL.fullmatch(value):
+                        context["person_profile"]["address_name"] = value
+        if (governed and event.visibility == "group" and uses("relations")
+                and getattr(self.store, "backend", None) == "postgres"):
+            from . import matter_speakers
+            from .address_names import direct_use
+
+            known = {role_matters.contact_id(source): source for source in (batch_events or (event,))}
+            mentioned = set(event.metadata.get(event.platform, {}).get("addressed_members", ()))
+            with self.store.db() as db:
+                addressee = direct_use(self.store, event, db, receipt["version"])
+            if addressee:
+                mentioned.add(addressee[0])
+            if mentioned:
+                with self.store.db() as db:
+                    for row in db.execute("SELECT DISTINCT ON(actor) id FROM core_events WHERE deleted=0 AND "
+                                          "conversation=? AND actor=ANY(?) ORDER BY actor,occurred DESC,id LIMIT 12",
+                                          (event.thread, sorted(mentioned)[:12])):
+                        member = Event.from_dict(events.get(self.store, row["id"])["event"])
+                        known[role_matters.contact_id(member)] = member
+            labels, pins, check_names = matter_speakers.projection(
+                self.store, event, [{"speaker": k} for k in known], known=known, governed=governed)
+            if labels:
+                context["person_profile"]["group_names"] = [
+                    {"actor": known[k].actor.as_dict(), **(v if isinstance(v, dict) else {"name": v})}
+                    for k, v in labels.items()]
+                governed.fragment_pins.extend(pins)
+                governed.guards.append(check_names)
         growth = None
-        if governed and event.visibility == "private":
+        if governed and event.visibility == "private" and uses("growth"):
             from .interaction_growth import InteractionGrowth
 
             growth = InteractionGrowth(self, governed, event)
             context.update(growth.context())
         if governed:
-            if getattr(self.store, "backend", None) == "postgres":
+            if uses("relations") and getattr(self.store, "backend", None) == "postgres":
                 from .relations import RelationService
 
                 graph = RelationService(governed.repository, governed.authority).query(governed.request, event.actor.key)
@@ -707,13 +797,15 @@ class Companion(RelationshipUpdates):
         async with AsyncExitStack() as material_scope:
             images = ()
             finalize_images = None
-            if hasattr(adapter, "decision_material"):
+            if (uses("files") or uses("stickers")) and hasattr(adapter, "decision_material"):
+                media_options = {"omitted_events": omitted_events} if omitted_events else {}
                 provider = (adapter.room_decision_material(event, conversation, guard=check_context)
-                            if hasattr(adapter, "room_decision_material") else adapter.decision_material(event, guard=check_context))
+                            if hasattr(adapter, "room_decision_material") else adapter.decision_material(
+                                event, guard=check_context, **media_options))
                 material = await material_scope.enter_async_context(provider)
                 context["event_material"] = material["context"]
-                images = material["images"]
-                finalize_images = material.get("finalize_images")
+                images = material["images"] if uses("files") else ()
+                finalize_images = material.get("finalize_images") if uses("files") and uses("history") else None
                 check_context()
             prepared_report = None
 
@@ -730,12 +822,14 @@ class Companion(RelationshipUpdates):
                 for key in ("turns", "recalled"):
                     material["conversation"][key] = [turn for turn in material["conversation"].get(key, [])
                         if turn.get("data", turn).get("message_id") not in message_ids]
-                prepared, report = await self.prepare_backlog(material, batch_events, instructions, schema,
-                                                              guard=check_context, history_status=batch.get("history_status"))
+                prepared, report = await self.prepare_backlog(reply_pipeline.project(config, "decision", material),
+                    batch_events, instructions, schema, guard=check_context, history_status=batch.get("history_status"),
+                    workspace=workspace)
                 prepared_report = report
                 return prepared, report
 
             claim_sources = {}
+            visible_history = []
 
             async def context_ready(material):
                 from copy import deepcopy
@@ -743,8 +837,13 @@ class Companion(RelationshipUpdates):
                 check_context()
                 if finalize_images:
                     finalize_images(material)
+                for section in ("turns", "recalled"):
+                    for turn in material.get("conversation", {}).get(section, ()):
+                        data = turn.get("data", turn)
+                        if data.get("speaker") == "user" and data.get("source", {}).get("reference"):
+                            visible_history.append((data["id"], turn.get("version"), data["source"]["reference"], data["content"]))
                 for unit in material.get("backlog", {}).get("units", ()):
-                    if unit["kind"] == "original" and (event.visibility == "private" or unit["id"] == event.id):
+                    if unit["kind"] == "original" and "version" in unit and (event.visibility == "private" or unit["id"] == event.id):
                         claim_sources.setdefault((unit["id"], unit["version"]), []).append(unit["text"])
                 if hasattr(adapter, 'decision_context_ready'):
                     adapter.decision_context_ready(event, material)
@@ -761,15 +860,30 @@ class Companion(RelationshipUpdates):
                 adapter.merged.prepared(batch, report)
 
             timing_phase("decision.prepare_and_generate")
+            capabilities = reply_pipeline.offered(config, capabilities, event.visibility,
+                                                  material=context.get("event_material", {}))
+            context["capabilities"] = [c.as_dict() for c in capabilities]
             result = await DecisionService(Budgeted()).decide(context, capabilities, images=images,
                 context_policy=context_workspace.policy(companion["data"], workspace), prepare_context=prepare_context if batch else None,
-                context_ready=context_ready)
+                context_ready=context_ready, workspace=config)
+        proposal = result["action"]
+        if (uses("polish") and proposal and proposal["capability"] in {"message.reply", "bilibili.comment"}
+                and proposal["arguments"].get("text", "").strip()):
+            if hasattr(adapter, "guard_reply_commit"):
+                adapter.guard_reply_commit(event)
+            arguments = proposal["arguments"]
+            allowed = next(c for c in adapter.capabilities() if c.name == proposal["capability"])
+            validate(arguments, allowed.parameters)
+            arguments["text"] = await reply_pipeline.polish(self, config, context_workspace.policy(companion["data"], workspace),
+                arguments["text"], event.visibility, check_context, maximum=reply_pipeline.text_limit(allowed.parameters),
+                interactive=bool(getattr(adapter, "interactive", False)))
+            validate(arguments, allowed.parameters)
         timing_phase("result.persist_memory")
         # PostgreSQL commits derived content, ACLs and dedupe receipts together.
         # A failed permission recheck rolls back the whole local update batch.
         with self.store.lock, (self.store.db() if governed else nullcontext()):
             check_context()
-            if governed and "shared_expression" in context:
+            if governed and (activity or "shared_expression" in context):
                 with self.store.db() as db:
                     action = result["action"]
                     targets = (action["arguments"].get("targets", []) if action
@@ -784,12 +898,13 @@ class Companion(RelationshipUpdates):
                         if sources:
                             try:
                                 role_actions.commit(self, event, receipt["version"], targets, result.get("continuation"),
-                                                    contacts, cursor, waiting, db, sources, governed.proof())
+                                                    contacts, cursor, waiting, db, sources, governed.proof(),
+                                                    result.get("matter_material"), visible_history)
                             except AssistantError as error:
                                 if error.code not in {"edit_conflict","matter_scope","role_alarm_time","reminder_time","reminder_state"}:
                                     raise
                                 result["action"] = None
-                    if event.visibility == "private" or event.platform=="bilibili" and event.visibility=="public":
+                    if uses("growth") and (event.visibility == "private" or event.platform=="bilibili" and event.visibility=="public"):
                         expression_learning.observe(self.store, event.platform, event.thread, event.id,
                                                     event.text, db, result.get("expression_cue"))
                         from .expression_patterns import record
@@ -821,7 +936,7 @@ class Companion(RelationshipUpdates):
                 if ("relationships", relationship_id) in memory_versions:
                     memory_versions["relationships", relationship_id] = changed["version"]
             if facts:
-                fact_result = facts.save(result.get("fact_updates", []))
+                fact_result = facts.save_incoming(result.get("fact_updates", []))
                 point("facts_commit", **fact_result)
             for index, content in enumerate(result["memories"]):
                 item_id = stable_key("memory", event.id, index)
@@ -838,7 +953,8 @@ class Companion(RelationshipUpdates):
             # Rebase only after verifying and applying our own updates under the same lock.
             if not governed:
                 identity_dependency = self.identities.decision_context(event.actor)["dependency"]
-        point("memory_commit", memories=len(result["memories"]), facts=len(result.get("fact_updates", [])))
+        point("memory_commit", memories=len(result["memories"]), facts=fact_result["written"] if facts else 0,
+              facts_proposed=len(result.get("fact_updates", [])))
         timing_phase("delivery.dispatch")
         action = await self.dispatch(event, result["action"], context_guard=check_context, preset_id=workspace["preset"]["id"],
                                       retry_unsent=True, disclosure=governed.proof() if governed else None) if result["action"] else None
@@ -856,7 +972,8 @@ class Companion(RelationshipUpdates):
                         adapter.finish_batch(event, action)
         return {"decision": result, "action": action}
 
-    async def dispatch(self, event, proposal, *, context_guard=None, retry_unsent=False, disclosure=None, preset_id=None):
+    async def dispatch(self, event, proposal, *, context_guard=None, retry_unsent=False, disclosure=None, preset_id=None,
+                       operator_retry_cancelled=False):
         run = self.guard()
         from .reply_test import require_event
 
@@ -879,7 +996,10 @@ class Companion(RelationshipUpdates):
         with self.store.lock, self.store.db() as db:
             db.execute("BEGIN IMMEDIATE")
             previous = db.execute("SELECT * FROM core_actions WHERE dedupe=?", (key,)).fetchone()
-            if previous and retry_unsent and delivery.retryable(previous, self.store):
+            # An explicit operator retry can revisit a confirmed no-submit. The
+            # model's ordinary retries remain limited to recognized transient causes.
+            if previous and previous["status"] == "cancelled" and (
+                    operator_retry_cancelled or retry_unsent and delivery.retryable(previous, self.store)):
                 db.execute("UPDATE core_actions SET dedupe=? WHERE id=? AND status='cancelled'",
                            (key + ":retired:" + previous["id"], previous["id"]))
                 previous = None

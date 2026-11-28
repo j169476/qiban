@@ -9,7 +9,10 @@ const extra=['context.preview_config','context.source_list','context.source_deta
 
 function versionedFixture(){
  const layers=['memory_records','summary','relations','growth','catalog','files','stickers'];
- const defaults={guidance:{},limits:{},order:layers},presets=new Map();
+ const defs=[['reply','当前来信'],['scene','场景要求'],['alignment','安全对齐'],['boundaries','内容边界'],['tone','风格'],
+  ...layers.map(id=>[id,id]),['polish','润色']];
+ const catalog=defs.map(([id,label])=>({id,label,required:id==='reply',default_enabled:id!=='polish',default_template:'示例 · '+label,stages:[id==='polish'?'polish':'reply']}));
+ const defaults={guidance:{},limits:{},templates:{},order:catalog.map(m=>m.id),disabled:['polish']},presets=new Map();
  const summaries={summary:{content:'原摘要'},growth:{reflection:'原反思',traits:['安静'],speech_habits:['简短'],opinions:['倾听'],interests:{阅读:0.5}}};
  const past={summary:{content:'最初摘要'},growth:{...summaries.growth,reflection:'最初反思'}};
  const rev={summary:'v1',growth:'v1',files:'v1',stickers:'v1'};
@@ -18,7 +21,7 @@ function versionedFixture(){
  const summary=(layer,fields=summaries[layer])=>({id:layer,title:'本机会话 · 小林',fields,version:rev[layer]});
  const defaultPlan={id:'default',name:'默认',revision:'initial',config:defaults};
  let activePreset={id:'default',name:'默认',revision:'initial'};
- const workspace=()=>({active:{version:revision,config,preset:activePreset},layers,scenes:['private','group']});
+ const workspace=()=>({active:{version:revision,config,preset:activePreset},layers,catalog,scenes:['private','group']});
  const libraryItem=layer=>({id:layer,revision:rev[layer],name:layer==='files'?'读书笔记':'晚安',tags:[],scopes:[],enabled:true,bytes:32,frames:1,preview:''});
  const relation={id:'rel',relation:'同学',declared_reason:'一起读书',status:'confirmed',version:'r2'};
  const factRow=(id,value,status)=>({id,attribute:'preferred_name',value,status,valid_from:'2026-01-01',quote:value,source:{reference:'本机'}});
@@ -30,7 +33,20 @@ function versionedFixture(){
   let preset;
   switch(op){
    case 'context.workspace':ok(workspace());break;
-   case 'context.preview_config':if(Object.keys(a).sort().join()!=='config,scene'){fail('management_request');break;}ok({scene:a.scene,source:'synthetic',reports:{active:{},draft:{}}});break;
+   case 'context.preview_config':{
+    if(Object.keys(a).sort().join()!=='config,mode,scene'||!['template','budget'].includes(a.mode)){fail('management_request');break;}
+    const c=a.config,instructions=id=>c.templates?.[id]??catalog.find(m=>m.id===id).default_template;
+    const ids=c.order.filter(id=>!c.disabled?.includes(id));
+    const stages=[{id:'reply',label:'回复',enabled:true,
+     instructions:ids.filter(id=>id!=='polish').map(instructions).join('\n')+(ids.includes('scene')?'\n'+(c.guidance[a.scene]||''):''),
+     request_structure:{context:{event:{text:'{{event.text}}'}},output_schema:{type:'object'}},
+     context:{message:'旧接口示例，仅供回归'},runtime_slots:['message']},
+     {id:'polish',label:'润色',enabled:ids.includes('polish'),instructions:instructions('polish'),
+      request_structure:{context:{draft:'{{draft}}'},output_schema:{type:'object'}}}];
+    const answer=()=>ok(a.mode==='template'?{stages}:{scene:a.scene,source:'synthetic',reports:{active:{},draft:{}}});
+    if(window.deferNextPreview){window.deferNextPreview=false;window.releasePreview=answer;}else answer();
+    break;
+   }
    case 'context.presets':ok({items:[...presets.values()],after:null});break;
    case 'context.preset_read':ok(a.id==='default'?{id:'default',name:'默认',revision:'initial',config:defaults}:presets.get(a.id));break;
    case 'context.preset_save':
@@ -104,18 +120,40 @@ async function main(){
   const back=async()=>{await p.locator('.ws-source-return').click();await guidance.waitFor();};
   await guidance.waitFor();
   assert.deepEqual(await p.locator('.ws-plan-card [data-ws]').allTextContents(),['应用方案','恢复默认','回复记录']);
-  assert.deepEqual(await p.locator('.ws-editor-tools [data-ws]').allTextContents(),['新建','加载','保存','试算草稿']);
-  assert.equal(await p.locator('.ws-plan-editor :is(select,input,textarea):not([aria-describedby])').count(),0);
-  const hint=p.getByRole('button',{name:'使用场景的说明'}),tip=p.locator('.ws-help').filter({has:hint}).getByRole('tooltip');
-  await hint.focus();await tip.waitFor();await p.keyboard.press('Escape');await tip.waitFor({state:'hidden'});await hint.hover();await tip.waitFor();
+  assert.deepEqual(await p.locator('.ws-editor-tools [data-ws]').allTextContents(),['新建','加载','保存']);
+  assert.equal(await p.locator('#workspace-context summary[aria-label="角色提示词的写法"]').count(),1);
+  const hint=p.locator('.ws-voice-tip summary'),tip=p.locator('.ws-voice-tip p');
+  await hint.focus();await p.keyboard.press('Enter');await tip.waitFor();await p.keyboard.press('Enter');await tip.waitFor({state:'hidden'});
+  const panel=p.locator('.ws-preview-scroll'),stage=p.locator('[data-preview-stage]');
+  const source=p.locator('[data-preview-source]');
+  const ready=()=>p.locator('.ws-prompt-preview[aria-busy=false] .ws-preview-scroll:visible').waitFor();
+  const hold=()=>p.evaluate(()=>{window.releasePreview=null;window.deferNextPreview=true;});
+  const held=()=>p.waitForFunction(()=>typeof window.releasePreview==='function');
+  const release=()=>p.evaluate(()=>window.releasePreview());
+  await panel.getByText('{{event.text}}',{exact:false}).waitFor();
+  assert.deepEqual(await panel.locator('h4').allTextContents(),['提示正文','请求结构']);
+  assert(!((await panel.innerText()).includes('旧接口示例')));assert.equal(await source.innerText(),'已生效');
+  assert.ok(await p.locator('[data-layer=reply]').isDisabled());assert.ok(await p.locator('[data-template=reply]').isEditable());
+  assert.equal(await p.locator('[data-layer=polish]').isChecked(),false);
+  await p.locator('[data-template=reply]').fill('必需提示编辑');await panel.getByText('必需提示编辑',{exact:false}).waitFor();
+  await hold();await p.locator('[data-template=alignment]').fill('过期预览');await held();
+  await p.locator('[data-template=alignment]').fill('最新编辑');
+  await panel.getByText('最新编辑',{exact:false}).waitFor();await release();assert.equal(await source.innerText(),'编辑中');
+  assert.equal(await panel.getByText('过期预览',{exact:false}).count(),0);
+  await p.locator('[data-layer=polish]').check();await p.waitForFunction(()=>document.querySelector('[data-preview-stage] option[value=polish]'));
+  await stage.selectOption('polish');await p.locator('[data-template=polish]').fill('把事实和说话人保留下来。');
+  await panel.getByText('把事实和说话人保留下来。',{exact:true}).waitFor();
+  await p.locator('[data-layer=polish]').uncheck();await p.waitForFunction(()=>document.querySelector('[data-preview-stage]').value==='reply');
+  await p.locator('[data-module=tone] button[data-ws^=up]').click();
+  await p.waitForFunction(()=>{const s=document.querySelector('.ws-preview-scroll pre')?.textContent||'';return s.indexOf('示例 · 风格')>=0&&s.indexOf('示例 · 风格')<s.indexOf('示例 · 内容边界');});
   if(process.env.QIBAN_UI_CAPTURES){
    await fs.mkdir(process.env.QIBAN_UI_CAPTURES,{recursive:true});await p.locator('[data-preset-select]').focus();await p.mouse.move(1,1);
    await p.locator('[data-preset-select]').evaluate(el=>el.blur());await p.evaluate(()=>scrollTo(0,0));
    await p.screenshot({path:path.join(process.env.QIBAN_UI_CAPTURES,'context-workbench.png')});
   }
   await guidance.fill('保留这份上下文草稿');assert.equal(await p.locator('[data-source]').count(),7);
-  await ws('preview').click();await p.getByRole('heading',{name:/合成场景试算/}).waitFor();
-  assert.equal((await req('context.preview_config'))[0].arguments.config.guidance.private,'保留这份上下文草稿');
+  await p.locator('.ws-budget summary').click();await ws('preview').click();await p.getByRole('heading',{name:/合成场景试算/}).waitFor();
+  assert.equal((await req('context.preview_config')).at(-1).arguments.config.guidance.private,'保留这份上下文草稿');
   assert.equal((await req('context.save')).length,0);
   for(const [layer,id] of [['catalog','memory-panel'],['memory_records','memory-panel'],['relations','relation-claims-panel'],['files','file-panel'],['stickers','sticker-panel']]){
    await row(layer).click();assert.ok(await p.locator('#'+id+' .ws-source-return').isVisible());await back();assert.equal(await guidance.inputValue(),'保留这份上下文草稿');
@@ -159,15 +197,28 @@ async function main(){
   await guidance.fill('这次应用');await p.evaluate(()=>{window.conflictPreset=true;});await ws('preset-save').click();await ws('reapply').click();
   assert.equal(await guidance.inputValue(),'这次应用');await ws('preset-save').click();await p.locator('[data-edit-note]').getByText('已保存。').waitFor();
   assert.equal((await req('context.preset_save')).at(-1).arguments.config.guidance.group,'另一窗口修改了群聊');
-  await guidance.fill('还没有保存');await ws('preset-use').click();await p.locator('[data-apply-note]').getByText('已应用').waitFor();
+  await p.locator('[data-layer=polish]').check();await ready();await hold();await guidance.fill('还没有保存');await held();
+  await ws('preset-use').click();await p.locator('[data-apply-note]').getByText('已应用').waitFor();
+  await panel.getByText('这次应用',{exact:false}).waitFor();await release();await ready();
+  assert.equal(await source.innerText(),'已生效');assert.equal(await stage.locator('option[value=polish]').count(),0);
+  assert(await p.locator('[data-layer=polish]').isChecked());assert(!(await panel.innerText()).includes('还没有保存'));
   assert.equal(await guidance.inputValue(),'还没有保存');assert.equal((await req('context.preset_save')).length,3);
   assert.equal(await p.locator('#house-active-preset').textContent(),'慢读');
+  const activeText=await panel.innerText(),previewsBeforeChoice=(await req('context.preview_config')).length;
+  await pick.selectOption('default');assert.equal(await panel.innerText(),activeText);await pick.selectOption(named);
+  assert.equal((await req('context.preview_config')).length,previewsBeforeChoice);
   await ws('traces').click();const records=dialog();await records.getByText('慢读方案的回复').waitFor();
   await ws('reply-more').click();await records.getByText('更早的慢读回复').waitFor();
   await p.evaluate(()=>{window.cleaned=['s'];dispatchEvent(new Event('focus'));});await records.getByText('慢读方案的回复',{exact:true}).waitFor({state:'hidden'});
   await records.locator('select').selectOption('default');await records.getByText('默认方案的回复').waitFor();await p.keyboard.press('Escape');
-  assert.equal(await guidance.inputValue(),'还没有保存');await ws('preset-default').click();await p.getByText('已恢复默认',{exact:true}).waitFor();
+  assert.equal(await guidance.inputValue(),'还没有保存');await hold();
+  await ws('preset-default').click();await p.getByText('已恢复默认',{exact:true}).waitFor();await held();
   assert.equal(await p.locator('#house-active-preset').textContent(),'默认');assert.equal(await guidance.inputValue(),'还没有保存');
+  await guidance.fill('恢复后继续编辑');await panel.getByText('恢复后继续编辑',{exact:false}).waitFor();await release();
+  assert.equal(await source.innerText(),'编辑中');assert.equal(await stage.locator('option[value=polish]').count(),1);
+  await p.locator('[data-nav-target=home]').click();await nav.click();await ready();
+  assert.equal(await source.innerText(),'已生效');assert.equal(await guidance.inputValue(),'恢复后继续编辑');
+  assert(!(await panel.innerText()).includes('恢复后继续编辑'));assert.equal(await stage.locator('option[value=polish]').count(),0);
   await pick.selectOption(named);await ws('traces').click();await dialog().getByText('更早的慢读回复').waitFor();
   assert.equal(await dialog().getByText('慢读方案的回复',{exact:true}).count(),0);await act('close');
   assert.equal((await req('context.save')).length+(await req('context.publish')).length,0);
@@ -201,6 +252,26 @@ async function main(){
   await p.locator('.ws-source-dialog').waitFor({state:'hidden'});await guidance.waitFor();assert.notEqual(await guidance.inputValue(),'不能跨身份');
   await guidance.fill('锁定时清除');await p.evaluate(()=>access(false));await p.getByText('解锁桌面管理后可查看。').waitFor();await p.evaluate(()=>access(true));
   await guidance.waitFor();assert.notEqual(await guidance.inputValue(),'锁定时清除');
+  const optional=p.locator('[data-layer]:enabled');
+  for(const toggle of await optional.all())await toggle.uncheck();
+  const longPrompt='我保留来信中的引文。\n'.repeat(120)+'全文结束';
+  await p.locator('[data-template=reply]').fill(longPrompt);
+  await p.waitForFunction(text=>document.querySelector('.ws-preview-scroll pre')?.textContent===text,longPrompt);
+  assert.deepEqual(await stage.locator('option').evaluateAll(rows=>rows.map(o=>o.value)),['reply']);
+  for(const width of [1250,360]){
+   await p.setViewportSize({width,height:width===360?540:870});
+   const layout=await p.evaluate(()=>{
+    const editor=document.querySelector('[data-template=polish]'),box=document.querySelector('.ws-prompt-preview'),
+     scroll=box.querySelector('.ws-preview-scroll'),pre=scroll.querySelector('pre');
+    window.scrollBy({top:editor.getBoundingClientRect().top-innerHeight*.7,behavior:'instant'});
+    scroll.scrollTop=scroll.scrollHeight;
+    return {fullyExpanded:pre.clientHeight>=pre.scrollHeight-1,atEnd:scroll.scrollHeight-scroll.clientHeight-scroll.scrollTop<2,
+     pinned:Math.abs(box.getBoundingClientRect().top-document.querySelector('.probe-topbar').getBoundingClientRect().bottom)<3,
+     editorVisible:editor.getBoundingClientRect().top>=box.getBoundingClientRect().bottom&&editor.getBoundingClientRect().bottom<=innerHeight};
+   });
+   assert.deepEqual(layout,{fullyExpanded:true,atEnd:true,pinned:true,editorVisible:true});
+  }
+  await p.setViewportSize({width:1250,height:870});
   await guidance.fill('权限变化时清除');await row('files').click();await p.evaluate(()=>{window.allowed=['context.workspace'];});
   await back();assert.ok(await guidance.isDisabled());assert.notEqual(await guidance.inputValue(),'权限变化时清除');assert.deepEqual(errors,[]);
   console.log('通过：七类编辑入口、两个窗口宽度、源记录逐版恢复、事实与关系、替换和导出原件、独立保存及应用、真实回复随清理更新、默认方案、冲突、输入提示和管理会话隔离。');

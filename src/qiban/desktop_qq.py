@@ -209,7 +209,7 @@ class DesktopQQ:
                 self.preview = None
                 if operation == "directory":
                     self.directory = None
-                self._set(state="error", error=code, accounts=[], message=("QQ 组件尚未准备好。" if
+                self._set(state="error", error=code, accounts=[], message=("请从开始菜单打开「配置栖伴 QQ 组件」，选择本机 QQ 安装目录。" if
                     code == "qq_native_resources_invalid" or isinstance(exc, FileNotFoundError)
                     else "好友和群列表读取失败，请检查账号与网络后重试。" if operation == "directory"
                     else "QQ 会话核验未完成，请核对号码、账号与网络后重试。" if operation == "targets"

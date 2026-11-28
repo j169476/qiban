@@ -48,7 +48,7 @@ def scheduler_for(role, incoming, result, change=lambda: None):
     scheduler = Scheduler(role, role.run()["generation"])
 
     async def model(instructions, context, schema, images=(), **kwargs):
-        if "只评估跨平台身份" in instructions:
+        if set(schema["properties"]) == {"identity_proposals"}:
             return {"identity_proposals": []}
         assert context["identity_people"][0]["person"]["inferred"]
         change()

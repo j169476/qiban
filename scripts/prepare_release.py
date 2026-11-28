@@ -79,6 +79,8 @@ ROOT_FILES = {
 # The platform labs create connection profiles, host keys and acceptance reports.
 # Include only their reviewed source files, even when a generated file is valid text.
 PLATFORM_FILES = {
+    "platforms/linux/package": ("build_deb.py",),
+    "platforms/linux/bridges": ("README.md", "requirements.txt", "qiban-bridges.service"),
     "platforms/linux/core": (
         "Dockerfile",
         "Dockerfile.dockerignore",
@@ -89,6 +91,7 @@ PLATFORM_FILES = {
         "core_lab.py",
         "dialogue_service.py",
         "dialogue_store.py",
+        "local_role_model.py",
         "requirements.txt",
     ),
     "platforms/linux/server": (

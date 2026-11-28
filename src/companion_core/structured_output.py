@@ -14,7 +14,7 @@ def strict_schema(schema):
             return [visit(item) for item in node]
         if not isinstance(node, dict):
             return node
-        result = {key: visit(value) for key, value in node.items() if key != "uniqueItems"}
+        result = {key: visit(value) for key, value in node.items() if key not in {"uniqueItems", "default", "properties"}}
         # JSON Schema permits enum/const without type; strict model transports
         # require the type explicitly, including nested tool discriminators.
         if "type" not in result and ("const" in node or "enum" in node):
@@ -30,9 +30,12 @@ def strict_schema(schema):
             if types:
                 result["type"] = types[0] if len(types) == 1 else types
         if "properties" in node:
+            result["properties"] = {name: visit(value) for name, value in node["properties"].items()}
             required = set(node.get("required", []))
             for name, value in node["properties"].items():
-                if name not in required and not nullable(value):
+                # A strict provider can emit the concrete default (e.g. []).
+                # Optional legacy fields without a default still travel as null.
+                if name not in required and "default" not in value and not nullable(value):
                     result["properties"][name] = {"anyOf": [result["properties"][name], {"type": "null"}]}
             result["required"] = list(node["properties"])
         return result

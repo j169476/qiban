@@ -92,7 +92,7 @@ v0.9.3 管理界面使用设备已有的系统字体与浏览器通用无衬线�
 
 `src/companion_qq/native/listener.cjs` 来自 Waylay 的 `listener.js`，`session.cjs` 和 `login_session.cjs` 的初始化流程改编自其 `src/bridge.js`，固定提交 `3dd3572a4e34f5b2f91ad6d645a16fe6cc34eadb`；这些文件按 Apache-2.0 保留来源，许可原文随包位于 `src/companion_qq/native/LICENSE.Waylay`。本次修改包括固定 Windows 版本、明确账号及目标核验、独立扫码登录、会话和群历史调用。其余自有同步、分页、检查点、IPC、扫码状态机和收件代码为 MIT。
 
-`qqnt-lifecycle.c` 与 `QQNT-lifecycle.def` 为此前自有实验生命周期转接层，MIT。源码包包含源文件，不包含测试账号、官方 QQ 内核或 Node 二进制；本机实机验证复用忽略目录中按摘要核验的运行资源。正式运行资源分发清单与安装集成仍须完成，不以源码包的 MIT／Apache 声明重新授权官方组件。
+`qqnt-lifecycle.c` 与 `QQNT-lifecycle.def` 为项目自有的生命周期转接层，采用 MIT。1.2.0 的公开 Windows 安装程序提供该组件、Node.js 24.15.0 和对应的完整 Node.js 许可声明。腾讯的 QQ 程序文件由使用者从自己已有的匹配版本导入，应用按固定指纹验证。腾讯保留其软件的权利。[QQ 软件许可及服务协议](https://ti.qq.com/agreement/index.html)
 
 
 

@@ -563,6 +563,9 @@ class GovernedContext:
         self.contexts = ContextService(store, self.access)
         self.resources, self.versions, self.guards = set(), {}, []
         self.fragment_pins = []
+        # Recipient-specific projections have their own revalidation guards.
+        # Keep the underlying source versions in all downstream provenance.
+        self.projected_sources = {}
 
     def read(self, kind, item_id=None, default=None):
         resource = resource_id(kind, item_id)
@@ -654,7 +657,8 @@ class GovernedContext:
 
     def proof(self):
         return {"owners": [self.request.actor], "conversation": self.request.conversation,
-                "audience": self.request.audience, "pins": list(self.frozen_sources), "privacy": list(self.fragment_pins)}
+                "audience": self.request.audience, "pins": list((dict(self.frozen_sources) | self.projected_sources).items()),
+                "privacy": list(self.fragment_pins)}
 
     def rebase_written(self, kind, item_id, version):
         from .provenance import rebase
@@ -679,7 +683,7 @@ class GovernedContext:
         resource = resource_id(kind, item_id)
         previous = self.repository.policy(resource)
         if sources is None:
-            pins = [(key, version) for key, version in self.frozen_sources if key != resource]
+            pins = [(key, version) for key, version in self.proof()["pins"] if key != resource]
         else:
             pins = []
             for source in sorted(set(sources) - {resource}):

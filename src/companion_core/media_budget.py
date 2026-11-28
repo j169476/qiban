@@ -104,12 +104,13 @@ def unread_notice(plan):
             'guidance': '附件候选不代表已读取；未读内容不能补猜。超限引用保留在原消息中，本轮不自动拆分调用模型。'}
 
 
-def prepare_unread(store, merged, event):
+def prepare_unread(store, merged, event, *, omitted_events=()):
     from . import events
 
     batch = merged.for_event(event)
     members = merged.check(batch) if batch else [event]
-    plan = select([events.get(store, member.id) for member in members], MediaBudgetSettings(store).read()['limits'])
+    plan = select([events.get(store, member.id) for member in members if member.id not in omitted_events],
+                  MediaBudgetSettings(store).read()['limits'])
     return unread_notice(plan)
 
 

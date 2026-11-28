@@ -44,7 +44,7 @@ class Model:
 
     async def generate(self, instructions, material, schema, images=(), **options):
         self.calls.append(deepcopy(material))
-        if "只评估跨平台身份" in instructions:
+        if set(schema["properties"]) == {"identity_proposals"}:
             return {"identity_proposals": []}
         result = {"note": "", "action": self.action, "memories": [], "identity_proposals": []}
         if self.relationship:

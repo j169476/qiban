@@ -92,3 +92,54 @@
 .ws .ws-replies p {white-space:pre-wrap;overflow-wrap:anywhere;margin:.25rem 0}
 .ws .ws-source-dialog .ws-replies:empty {display:none}
 @media(max-width:550px){.ws .ws-editor-tools>.ws-field,.ws .ws-plan-picker>.ws-field {max-width:none;flex-basis:100%}.ws .ws-limit-grid {grid-template-columns:1fr}.ws .ws-layer-actions {flex-wrap:wrap}.ws .ws-plan-editor,.ws .ws-plan-card {padding:.8rem}}
+
+/* The stage and its text share one bounded pane, leaving the document free to scroll. */
+#workspace-context {--preview-height:clamp(9rem,28dvh,16rem)}
+.ws .ws-prompt-preview {position:sticky;top:var(--probe-bar,3.5rem);z-index:12;box-sizing:border-box;
+ display:flex;flex-direction:column;gap:.45rem;height:var(--preview-height);padding:.65rem .85rem;
+ border:1px solid #cbb8d8;border-radius:17px 20px 13px 16px;background:#f7f2fa;box-shadow:0 4px 10px #37213d14}
+.ws .ws-preview-head,.ws .ws-plan-heading,.ws .ws-modules-heading,.ws .ws-module-head {display:flex;align-items:center;gap:.55rem;min-width:0}
+.ws .ws-preview-head h3,.ws .ws-plan-heading h3,.ws .ws-modules-heading h4 {margin:0}
+.ws .ws-preview-head h3 {font-size:1rem}
+.ws [data-preview-source] {color:#705779;font-size:.78rem;white-space:nowrap}
+.ws .ws-preview-head select {width:auto;max-width:45%;margin:0 0 0 auto;padding:.25rem .45rem;min-height:32px}
+.ws .ws-voice-tip {position:relative;flex:none;margin:0;padding:0}
+.ws .ws-voice-tip summary {display:grid;place-items:center;list-style:none;width:24px;height:24px;border-radius:50%;
+ border:1px solid #cbb7d6;color:#674a77;background:#fcf9ff;cursor:pointer;font:600 14px Georgia,serif}
+.ws .ws-voice-tip summary::-webkit-details-marker {display:none}
+.ws .ws-voice-tip p {position:absolute;z-index:2;top:100%;left:-5rem;width:min(14rem,60vw);margin:.4rem 0 0;padding:.6rem .75rem;
+ border:1px solid #cfbbda;border-radius:10px;background:#fffcff;box-shadow:0 3px 9px #38214020;font-size:.87rem}
+.ws .ws-preview-scroll {overflow:auto;overscroll-behavior:contain;min-height:0;flex:1;background:#fffdff;
+ border:1px solid #e3d8ea;border-radius:9px;padding:.4rem .75rem .65rem;scrollbar-gutter:stable}
+.ws .ws-preview-scroll h4 {margin:.6rem 0 .2rem;font-size:.78rem;font-weight:600;color:#725b7e}
+.ws .ws-preview-scroll h4:first-child {margin-top:0}
+.ws .ws-preview-scroll pre {margin:0;border:0;padding:0;max-height:none;overflow:visible;background:transparent;color:#342c39;white-space:pre-wrap;
+ overflow-wrap:anywhere;font:inherit;font-size:.9rem;line-height:1.5}
+.ws .ws-preview-status {margin:0;color:#674f73;font-size:.86rem}
+.ws .ws-preview-status:empty,.ws .ws-prompt-preview [hidden] {display:none}
+.ws .ws-plan-heading,.ws .ws-modules-heading {justify-content:space-between;flex-wrap:wrap;margin-bottom:.65rem}
+.ws .ws-plan-heading>span,.ws .ws-required {font-size:.8rem;color:#705779}
+.ws .ws-modules-heading .ws-field {display:flex;align-items:center;gap:.5rem;margin:0;white-space:nowrap}
+.ws .ws-modules-heading select {width:auto}
+#workspace-context .ws-plan-card,#workspace-context .ws-plan-editor {padding:clamp(.75rem,1.4vw,1.05rem)}
+.ws .ws-preview-scroll:focus-visible {outline:2px solid #785486;outline-offset:1px}
+.ws .ws-modules {display:grid;gap:.65rem;list-style:none;margin:.4rem 0 0;padding:0}
+.ws .ws-module {display:grid;gap:.5rem;padding:.7rem .8rem;border:1px solid #ded0e6;border-radius:12px;background:#fcfaff}
+.ws .ws-module[data-enabled=false] {background:#faf9fa;border-color:#e7e1e9}
+.ws .ws-module-head {flex-wrap:wrap}
+.ws .ws-module-head label {margin:0;font-weight:600}
+.ws .ws-module-head input {accent-color:#735687}
+.ws .ws-module-head .ws-layer-actions {margin-left:auto}
+.ws .ws-module-head button {min-height:30px;padding:.25rem .5rem}
+.ws .ws-module>textarea {margin:0;min-height:3.5rem;resize:vertical;line-height:1.45}
+.ws .ws-budget {margin-top:1rem;border-top:1px solid #e3d9e9;padding-top:.65rem}
+.ws .ws-budget>summary {cursor:pointer;font-weight:600}
+#workspace-context :is(input,textarea,button,select,summary) {scroll-margin-top:calc(var(--preview-height) + var(--probe-bar,3.5rem) + 12px)}
+@media(max-width:550px),(max-height:560px){
+ #workspace-context {--preview-height:clamp(6.25rem,23dvh,10.25rem)}
+ .ws .ws-prompt-preview {gap:.25rem;padding:.4rem .55rem}
+ .ws .ws-preview-head {gap:.3rem}
+ .ws .ws-preview-head h3 {font-size:.92rem}
+ .ws .ws-preview-head select {min-height:28px;font-size:.8rem}
+ .ws .ws-module {padding:.55rem}
+}

@@ -65,8 +65,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ['desktop','storage','postgres','output']:
         parser.add_argument('--'+name, type=Path, required=True)
-    parser.add_argument('--qq-runtime', type=Path)
-    parser.add_argument('--wechat-runtime', type=Path)
+    qq = parser.add_mutually_exclusive_group()
+    qq.add_argument('--qq-runtime', type=Path, help='Complete locally licensed QQ component directory')
+    qq.add_argument('--qq-support', type=Path, help='Include Node.js and the Qiban adapter for local QQ import')
     parser.add_argument('--speech', type=Path)
     args = parser.parse_args()
     if json.loads((args.desktop/'managed-application.json').read_text(encoding='utf-8-sig')) != {'mode':'managed','format':1}:
@@ -88,22 +89,35 @@ def main():
         speech = args.speech.resolve(strict=True)
         validate(speech, 'Qiban.Speech.exe')
         shutil.copytree(speech, output/'resources/speech')
-    if args.wechat_runtime is not None:
-        wechat = args.wechat_runtime.resolve(strict=True)
-        validate(wechat, 'Qiban.WeChatReader.exe')
-        shutil.copytree(wechat, output/'resources/wechat')
     if args.qq_runtime is not None:
         from companion_qq.native_resources import prepare_local_runtime, verify_runtime
 
         verify_runtime(args.qq_runtime)
         prepare_local_runtime(args.qq_runtime, output/'resources/qq')
+    if args.qq_support is not None:
+        from companion_qq.native_resources import matches, runtime_lock
+        from qiban.desktop_qq_components import SUPPORT_FILES
+
+        support = output/'resources/qq-support'
+        support.mkdir()
+        for entry in runtime_lock()['files']:
+            if entry['path'] in SUPPORT_FILES:
+                original = args.qq_support/entry['path']
+                if not matches(original, entry):
+                    raise ValueError('QQ support component digest mismatch: ' + entry['path'])
+                shutil.copyfile(original, support/entry['path'])
+        license_file = Path(__file__).with_name('upstream')/'node-24.15.0-LICENSE.txt'
+        shutil.copyfile(license_file, support/'Node-LICENSE.txt')
     (output/'README.txt').write_text(
         '栖伴 Qiban\n'
         '双击 Qiban.exe 启动；首次启动会在个人资料目录内完成初始化，并自动准备本机后台（数据库与加密资料后台）。\n'
         '右上角「应用设置」可以启动或停止应用后台、收至托盘、打开应用使用说明、打开卸载准备和退出应用。\n'
         '关闭窗口时可选择退出应用、后台运行或取消。\n'
-        '使用模型前请在本机安装 Codex，并在「模型与用量」中登录 ChatGPT 账号；不需要创建 Codex 聊天或填写 API Key。\n'
-        'QQ、微信与 B 站请在「平台与会话」中配置；微信还需保持电脑微信登录。登录后按需授权会话并启动平台。\n'
+        '使用订阅版角色时，请在「模型与档位」登录 ChatGPT，授权栖伴并选择账号有权使用的模型。角色回复无需安装 Codex CLI。\n'
+        '历史工具仅在调用 Codex App Server 时查找本机 Codex CLI。\n'
+        '你的套餐可用于自己的活动和事先明确授权的后台任务。其他人的来信或评论不得触发使用你套餐的模型请求。\n'
+        'QQ 和 B 站在「平台与会话」中配置。个人微信收发在 Ubuntu 桌面使用 qiban-bridges。\n'
+        '公开安装包的 QQ 客户端组件取自用户本机。在开始菜单打开「配置栖伴 QQ 组件」，选择 QQ 9.9.28-46928 安装目录或旧版栖伴的 resources/qq。\n'
         '安装、升级与卸载请使用配套安装包；卸载请从开始菜单的「卸载栖伴」、Windows 应用列表或本目录的\n'
         'uninstall.exe 进入卸载准备页，先保存备份或明确跳过，再确认卸载。\n'
         '免安装目录可先备份，再退出应用并手动删除程序文件夹。\n'

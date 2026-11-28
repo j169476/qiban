@@ -1,9 +1,8 @@
 """Resolve a stated WeChat ID against the live source before certifying a pending pair."""
 import time
 
-from companion_core import events
+from companion_core import context_workspace, events, reply_pipeline
 from companion_core.contracts import ActorRef, Event, stable_key
-from companion_core.decision import IDENTITY_INSTRUCTIONS
 from companion_core.errors import AssistantError
 from companion_core.manual_identity import inspect_pair
 from companion_core.private_identity_evidence import prepare
@@ -28,6 +27,9 @@ class AliasReviews:
                 raise
 
     async def _review_next(self, core, receiver):
+        config = context_workspace.revision(core.store)["config"]
+        if not reply_pipeline.stage_enabled(config, "identity"):
+            return
         graph = core.identities
         with core.store.db() as db:
             pending = db.execute("SELECT 1 FROM core_identity_links WHERE status='suspected' LIMIT 1").fetchone()
@@ -93,8 +95,9 @@ class AliasReviews:
         guard()
         context = {"candidates": [{k: doc[k] for k in ("left", "right", "status")}],
                    "identity_evidence": evidence.evidence}
-        answer = await core.model("仅复核当前两个账号。微信号与收件主体已经在线核对。"+IDENTITY_INSTRUCTIONS,
-                                  context, obj({"identity_proposals": IDENTITY_PROPOSALS}), guard=guard)
+        schema = obj({"identity_proposals": IDENTITY_PROPOSALS})
+        prompt, material, _ = reply_pipeline.prepare(config, "identity", context, schema, {})
+        answer = await core.model(prompt, material, schema, guard=guard)
         guard()
         if await receiver.resolve_alias(hint) != username:
             return

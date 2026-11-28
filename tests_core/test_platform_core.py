@@ -64,7 +64,7 @@ class Model:
     async def generate(self, instructions, context, output_schema, images=(), **options):
         self.before()
         self.calls.append(context)
-        if "只评估跨平台身份" in instructions:
+        if set(output_schema["properties"]) == {"identity_proposals"}:
             return {"identity_proposals": self.proposals}
         return {"note": "", "action": {"capability": "message.reply", "arguments": {"text": "收到"}},
                 "memories": self.memories, "identity_proposals": []}

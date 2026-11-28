@@ -67,7 +67,7 @@ from companion_core.postgres import PostgresStore, verify_schema
 from companion_core.runtime_keys import DESKTOP_PLATFORMS
 from companion_core.storage import atomic_write, utcnow
 from companion_core.tasks import ExplicitTasks
-from qiban import desktop_identity, desktop_wechat
+from qiban import archived_account_settings, desktop_identity
 from qiban.desktop_management import LOCK
 from qiban.desktop_manual_tasks import HANDOFF, QUEUE
 from qiban.desktop_portable import PRESERVATION
@@ -211,9 +211,8 @@ def _local_settings(store, installation):
     """This machine's own records, keyed for this installation; the source decides none of them.
 
     Only an absent value from this machine is recorded as absent, so the caller removes the
-    source's row for that key instead of inheriting it. `desktop_wechat.selection` and
-    `desktop_wechat._profile` are the real settings code, so a legacy enrollment without a
-    selection record is enumerated the same way the application reads it.
+    source's row for that key instead of inheriting it. Older personal profiles may have an
+    enrollment record that predates the account selector.
     """
     owner = store.state(desktop_identity.OWNER)
     if (not isinstance(owner, dict) or owner.get('installation') != installation
@@ -232,13 +231,13 @@ def _local_settings(store, installation):
 
 def _local_keys(store, installation):
     """Every state key whose value belongs to this machine rather than to a source generation."""
-    keys = [desktop_wechat.SETUP, PREFERENCES, stable_key('desktop-wechat-selection', installation),
+    keys = [archived_account_settings.SETUP, PREFERENCES, stable_key('desktop-wechat-selection', installation),
             *sorted(LOCAL_STATE_KEYS)]
-    selected = desktop_wechat.selection(store, installation)
+    selected = archived_account_settings.selection(store, installation)
     wanted = {selected.get('selected'), *(selected.get('accounts') or [])}
     for login in sorted(value for value in wanted if isinstance(value, str) and value):
-        scope, setup_key = desktop_wechat._profile(store, installation, login)
-        keys += [setup_key, desktop_wechat.enrollment_key(scope)]
+        scope, setup_key = archived_account_settings.profile(store, installation, login)
+        keys += [setup_key, archived_account_settings.enrollment_key(scope)]
     return keys
 
 

@@ -49,7 +49,7 @@ async def test_generic_qq_turn_reaches_only_the_supported_bili_private_recipient
         value=await old_qq(prompt,context,schema,*args,**opts)
         choices=[c for c in context["role_activity"]["contacts"] if c["platform"]=="bilibili"]
         assert len(choices)==1 and choices[0]["audience"]=="private"
-        value["action"]={"capability":"message.reply","arguments":{"targets":[choices[0]["id"]]}}
+        value["action"]={"capability":"message.reply","arguments":{"targets":[{"recipient": choices[0]["id"]}]}}
         return value
     env.model.generate=qq_choice
     bili.start()

@@ -3,12 +3,15 @@
 import argparse
 import hashlib
 import json
+import sys
 import tomllib
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from bili_assistant import __version__
-from companion_codex import __version__ as codex_version
-from companion_core import __version__ as core_version
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from bili_assistant import __version__  # noqa: E402
+from companion_codex import __version__ as codex_version  # noqa: E402
+from companion_core import __version__ as core_version  # noqa: E402
 
 
 def inspect(project, installed=None):
@@ -22,7 +25,15 @@ def inspect(project, installed=None):
     for name in ("companion-qq", "companion-wechat"):
         versions[name] = tomllib.loads((project / "packages" / name / "pyproject.toml").read_text(
             encoding="utf-8"))["project"]["version"]
+    desktop = ET.parse(project / "scripts/desktop_probe/Qiban.DesktopProbe.csproj")
+    versions["desktop"] = desktop.findtext("./PropertyGroup/Version", "")
+    versions["desktop_product"] = desktop.findtext("./PropertyGroup/InformationalVersion", "$(Version)").replace(
+        "$(Version)", versions["desktop"])
+    file_version = desktop.findtext("./PropertyGroup/FileVersion")
     mismatches = []
+    package_version = versions["package"]
+    if file_version != package_version + ".0" * (4 - len(package_version.split("."))):
+        mismatches.append("desktop FileVersion")
     if installed is not None:
         for relative in ("plugin.json", ".codex-plugin/plugin.json", ".mcp.json", "mcp.json",
                          "scripts/run.py", "scripts/browser-login.mjs", "hooks/lifecycle.py", "hooks/hooks.json",
@@ -44,6 +55,7 @@ def inspect(project, installed=None):
         ):
             mismatches.append("runtime.json")
     return {"ok": len(set(versions.values())) == 1 and not mismatches, "versions": versions,
+            "windows_file_version": file_version,
             "installed_checked": installed is not None, "mismatches": mismatches}
 
 

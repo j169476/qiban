@@ -11,14 +11,15 @@ const supported=['learning.goals','learning.snapshot','learning.tile','learning.
 function bridgeFixture({operations}){
  const listeners=[], requests=window.requests=[];
  let snap=1,notes={};
- const initial={guidance:{},limits:{},order:['memory_records','summary','relations','growth','catalog','files','stickers']};
+ const initial={guidance:{},limits:{},order:['reply','scene','memory_records','summary','relations','growth','catalog','files','stickers']};
  let persona={version:'p1',data:{name:'窗边来客',core:{description:'一份隔离的人物资料',speaking_style:[]},interests:[]}};
  let chat=[{id:'before',speaker:'user',text:'会客室历史来信'}],running=true;
  let chosen='a',effort='low',modelRevision='m1',ultrafast=false;
  const catalog=()=>({account_id:'desktop-fixture',model:chosen,effort,ultrafast,revision:modelRevision,available:true,
   models:[{id:'a',name:'测试模型 A',efforts:['low','new-level'],default_effort:'low',ultrafast:true},{id:'auto',name:'测试模型 B',efforts:[],default_effort:null,ultrafast:false}]});
  const nodes=()=>[{id:'math',title:'验收项',type:'criterion',version:'v1',body:'',x:0,y:0,parent_id:null,prerequisites:[],archived:false},...Object.values(notes)];
- const workspace=()=>({active:{version:'initial',config:initial},scenes:['private','group'],layers:initial.order});
+ const workspace=()=>({active:{version:'initial',config:initial},scenes:['private','group'],layers:initial.order,
+  catalog:initial.order.map(id=>({id,label:id,required:id==='reply',default_enabled:true,default_template:'示例模板',stages:['reply']}))});
  const report={after:{chars:25,estimated_tokens:60},before:{chars:40},limits:{reply_output_reserve:10},sections:{summary:{kept:1,offered:2,duplicates:1}}};
  window.allowed=operations;window.pendingReads=1;
  function respond(req){
@@ -154,7 +155,9 @@ async function checkHouse(p){
  await p.locator('#model-choice').selectOption('auto');await p.locator('#model-applied').filter({hasText:'由模型决定'}).waitFor();assert.ok(await speed.isHidden());
  const modelWrites=await p.evaluate(()=>requests.filter(r=>r.operation==='model.configure').map(r=>r.arguments));
  assert.deepEqual(modelWrites.at(-1),{account_id:'desktop-fixture',expected:'m2',model:'auto',effort:null,ultrafast:false});
- await nav('platforms');await p.locator('[data-tab-target=wechat]').click();assert.ok(await p.locator('#audience-panel').isVisible());
+ await nav('platforms');await p.locator('[data-tab-target=wechat]').click();
+ await p.locator('#wechat-bridge-guide').getByText(/qiban-bridges/).waitFor();
+ assert.equal(await p.locator('#audience-panel').isVisible(),false);
  await nav('records');await call('tasks.list');await p.locator('[data-tab-target=trace]').click();await call('reply_trace.list');
  await p.locator('#reply-trace-list button').first().click();await call('reply_trace.detail');
  await p.locator('#reply-trace-detail').getByText('记录状态：未发送').waitFor();await p.locator('#reply-trace-detail').getByText(/微信发送准备失败/).waitFor();
@@ -205,22 +208,17 @@ async function checkPublicReader(p){
  await p.setViewportSize({width:1250,height:870});
  await close('Escape');
  assert.equal(await p.evaluate(()=>document.activeElement.hash),'#declaration');
- await enter('support');await article.getByRole('heading',{name:'可用版本'}).waitFor();
- const wechatSource=await fs.readFile(path.join(__dirname,'../../docs/微信支持范围.md'),'utf8');
- const versionNumbers=text=>text.match(/\b\d+\.\d+\.\d+\.\d+\b/g)||[];
- const availableVersions=versionNumbers(wechatSource);
- assert.ok(availableVersions.length);
- assert.deepEqual(await article.locator('li').allTextContents(),availableVersions);
- const expectedBody=wechatSource.replace(/^(?:#+\s+|-\s+)/gm,'').trim().split(/\s+/);
- assert.deepEqual((await article.innerText()).trim().split(/\s+/),expectedBody);
+ await enter('support');await article.getByRole('heading',{name:'个人微信接入范围'}).waitFor();
+ assert.match(await article.innerText(),/Ubuntu 24\.04/);
+ assert.match(await article.innerText(),/文件传输助手/);
  await p.locator('[data-reader-part=costs]').click();await article.locator('table').first().waitFor();
  assert.equal(await article.locator('table').count(),1);assert.deepEqual(await displayedRows(),await rows('模型选择参考.md'));
  await p.goBack();await dialog.waitFor({state:'hidden'});assert.equal(await p.evaluate(()=>requests.length),before);
- await p.goForward();await article.getByRole('heading',{name:'可用版本'}).waitFor();await close();
+ await p.goForward();await article.getByRole('heading',{name:'个人微信接入范围'}).waitFor();await close();
 
  await p.setViewportSize({width:360,height:650});await p.evaluate(()=>{window.fixtureLocked=true;desktopService(true);});
  await p.locator('#management-panel[data-locked=true]').waitFor();
- await p.locator('#house-menu').click();await enter('support');await article.getByRole('heading',{name:'可用版本'}).waitFor();
+ await p.locator('#house-menu').click();await enter('support');await article.getByRole('heading',{name:'个人微信接入范围'}).waitFor();
  assert.equal(await p.locator('#unlock-password').inputValue(),'');
  await p.locator('[data-reader-part=costs]').click();await article.locator('table').waitFor();
  assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&document.querySelector('#reader-body').scrollWidth<=document.querySelector('#reader-body').clientWidth+1),true);
@@ -228,7 +226,7 @@ async function checkPublicReader(p){
  assert.equal(await wide.evaluate(t=>t.scrollWidth>t.clientWidth),true);
  if(process.env.QIBAN_UI_CAPTURES){await fs.mkdir(process.env.QIBAN_UI_CAPTURES,{recursive:true});await p.screenshot({path:path.join(process.env.QIBAN_UI_CAPTURES,'04-public-narrow.png')});}
  await close('Escape');assert.equal(await p.evaluate(()=>document.activeElement.hash),'#support');
- await p.setViewportSize({width:1250,height:870});await p.goto('https://workspace.test/index.html#support');await article.getByRole('heading',{name:'可用版本'}).waitFor();
+ await p.setViewportSize({width:1250,height:870});await p.goto('https://workspace.test/index.html#support');await article.getByRole('heading',{name:'个人微信接入范围'}).waitFor();
  const contrast=await p.locator('.reader-choices button').evaluateAll(buttons=>buttons.map(button=>{
   const style=getComputedStyle(button);
   const lum=rgb=>rgb.match(/\d+/g).slice(0,3).map(Number).reduce((sum,channel,i)=>{

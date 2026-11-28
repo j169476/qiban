@@ -383,7 +383,13 @@ class IdentityService:
     @staticmethod
     def _maintenance_material(context, snapshot, evidence, access, request):
         """Give the reviewer only candidate pairs and excerpts within its existing grant."""
-        evidence = [item for item in evidence if access.can_read(request, "event/" + item["event"]["id"])]
+        from .privacy import raw_allowed
+
+        def readable(ref):
+            return access.can_read(request, ref) and (request.audience != "group" or
+                raw_allowed(access.repository.store, request, ref))
+
+        evidence = [item for item in evidence if readable("event/" + item["event"]["id"])]
         represented = {ActorRef(**item["event"]["actor"]).key for item in evidence}
         candidates = []
         sources = set()
@@ -392,7 +398,7 @@ class IdentityService:
             pair = {ActorRef(**data[side]).key for side in ("left", "right")}
             original = next(r["data"] for r in snapshot["links"] if r["data"]["id"] == data["id"])
             refs = {"event/" + ref["event_id"] for ref in original["evidence"]}
-            if pair <= represented and refs and all(access.can_read(request, ref) for ref in refs):
+            if pair <= represented and refs and all(readable(ref) for ref in refs):
                 candidates.append({key: data[key] for key in ("left", "right", "status")})
                 sources.update(refs)
         if not candidates:
@@ -437,6 +443,10 @@ class IdentityService:
             guard()
             if lease is not None:
                 access.revalidate(lease)
+                if request.audience == "group":
+                    from .privacy import require_raw
+
+                    require_raw(self.store, request, lease.roots)
             if private is not None:
                 private.check(self, access, request)
         verify_review()

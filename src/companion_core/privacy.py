@@ -40,6 +40,10 @@ SECRET = re.compile(
     re.I,
 )
 MASK = "〔凭据已遮盖〕"
+# Changing the review input changes its chunk offsets and invalidates previous slices.
+TURN_TEXT_VERSION = "turn-content-1/"
+GROWTH_TEXT_VERSION = "growth-content-1/"
+REVIEW_FORMATS = {"conversation_turns": TURN_TEXT_VERSION, "interaction_growth": GROWTH_TEXT_VERSION}
 
 
 def mask(value):
@@ -63,6 +67,17 @@ def enqueue(db, kind, identifier, version):
     if kind not in KINDS:
         return
     key = kind + "/" + identifier
+    if prefix := REVIEW_FORMATS.get(kind):
+        # An old correction may identify a quote containing both prose and routing fields.
+        # Pin the tightest old limit to this exact document revision before replacing its slices.
+        db.execute(
+            "INSERT INTO privacy_corrections(resource,fingerprint,level) "
+            "SELECT c.resource,?,c.level FROM privacy_corrections c JOIN privacy_jobs j USING(resource) "
+            "WHERE j.resource=? AND NOT starts_with(j.source_version,?) AND c.level IN ('private','circle') "
+            "ORDER BY CASE c.level WHEN 'private' THEN 0 ELSE 1 END LIMIT 1 ON CONFLICT DO NOTHING",
+            (prefix + version, key, prefix),
+        )
+        version = prefix + version
     changed = db.execute(
         "INSERT INTO privacy_jobs(resource,source_version) VALUES(?,?) ON CONFLICT(resource) "
         "DO UPDATE SET source_version=excluded.source_version,cursor_pos=0,complete=0,due=0 "
@@ -97,8 +112,10 @@ def repair(store, now):
         for row in db.execute(
             "SELECT kind,id,version FROM content_records c WHERE kind=ANY(?) AND NOT EXISTS "
             "(SELECT 1 FROM privacy_jobs j WHERE j.resource=c.kind || '/' || c.id AND "
-            "j.source_version=c.version) ORDER BY kind,id LIMIT 40",
-            (list(KINDS[1:]),),
+            "j.source_version=(CASE c.kind WHEN 'conversation_turns' THEN ? WHEN 'interaction_growth' "
+            "THEN ? ELSE '' END)||c.version) "
+            "ORDER BY kind,id LIMIT 40",
+            (list(KINDS[1:]), TURN_TEXT_VERSION, GROWTH_TEXT_VERSION),
         ).fetchall():
             enqueue(db, *tuple(row))
         for row in db.execute(
@@ -160,6 +177,20 @@ def source(store, resource):
                 ).fetchone()
             if anchor:
                 event = Event.from_dict(events.get(store, anchor[0])["event"])
+    if kind == "conversation_turns":
+        # Routing fields and source/reference identify an archive and its governed evidence.
+        # Only the message and human-readable attachment titles are classification material.
+        texts = [data["content"], *(a.get("title", "") for a in data.get("attachments", []))]
+        return "\n".join(text for text in texts if text), event, TURN_TEXT_VERSION + item["version"]
+    if kind == "interaction_growth":
+        state = data["state"]
+        emotion = state.get("emotion", {})
+        texts = [
+            emotion.get("label"), emotion.get("reason"), *state["interests"],
+            *state["traits"], *state["speech_habits"], *state["opinions"], state.get("reflection"),
+            *(experience["content"] for experience in state["pending_experiences"]),
+        ]
+        return "\n".join(text for text in texts if text and text.strip()), event, GROWTH_TEXT_VERSION + item["version"]
     parts = []
 
     def collect(value):
@@ -179,24 +210,41 @@ def source(store, resource):
     return "\n".join(parts), event, item["version"]
 
 
+def value_fingerprint(key, value):
+    import hashlib
+    import hmac
+
+    return hmac.new(key.encode(), value.strip().casefold().encode(), hashlib.sha256).hexdigest()
+
+
 def add_slice(store, db, job, index, **body):
     identifier = stable_key("privacy", job["resource"], job["source_version"], index)
     category = body["category"]
     fingerprint = None
     value = body.get("value") or body.get("text", "")
     if value:
-        import hashlib
-        import hmac
-
         key = store.state("privacy-index-key", None, db)
         if not key:
             key = uuid4().hex + uuid4().hex
             store.set_state("privacy-index-key", key, db)
-        fingerprint = hmac.new(key.encode(), value.strip().casefold().encode(), hashlib.sha256).hexdigest()
+        fingerprint = value_fingerprint(key, value)
     correction = db.execute(
         "SELECT level FROM privacy_corrections WHERE resource=? AND fingerprint=?",
         (job["resource"], fingerprint),
     ).fetchone()
+    if not correction and fingerprint and job["resource"].partition("/")[0] in REVIEW_FORMATS and category != "credential":
+        # A changed quote cannot silently discard an older, narrower manual choice.
+        cap = db.execute(
+            "SELECT level FROM privacy_corrections WHERE resource=? AND fingerprint=?",
+            (job["resource"], job["source_version"]),
+        ).fetchone()
+        if cap:
+            ceiling = min((cap[0], body["level"]), key=LEVELS.index)
+            correction = db.execute(
+                "INSERT INTO privacy_corrections VALUES(?,?,?) ON CONFLICT(resource,fingerprint) "
+                "DO UPDATE SET level=privacy_corrections.level RETURNING level",
+                (job["resource"], fingerprint, ceiling),
+            ).fetchone()
     if category == "credential":
         correction = None
     packed = store.ledger_encode("privacy:" + identifier, body)
@@ -214,6 +262,10 @@ def add_slice(store, db, job, index, **body):
             packed,
         ),
     )
+    if body.get("address_subject") and not body.get("address_pins"):
+        # This derived address profile contains only pointers to independently reviewed passages.
+        db.execute("INSERT INTO privacy_dependencies SELECT ?,id,version FROM privacy_slices WHERE id=? "
+                   "ON CONFLICT DO NOTHING", (stable_key("address-profile", body["address_subject"]), identifier))
 
 
 def unpack(store, row):
@@ -223,6 +275,9 @@ def unpack(store, row):
 def live_source(store, row, body):
     from .governance import GovernanceRepository
 
+    prefix = REVIEW_FORMATS.get(row["resource"].partition("/")[0])
+    if prefix and not row["source_version"].startswith(prefix):
+        return False
     policy = GovernanceRepository(store).policy(row["resource"])
     if (
         not policy
@@ -252,6 +307,14 @@ def live_source(store, row, body):
         except AssistantError:
             return False
     repository = GovernanceRepository(store)
+    for identifier, version in body.get("address_pins", ()):
+        with store.db() as db:
+            original = db.execute("SELECT * FROM privacy_slices WHERE id=? AND version=?", (identifier,version)).fetchone()
+        if not original or original["status"] == "corrected" and original["level"] == "private":
+            return False
+        original_body = unpack(store, original)
+        if original_body.get("address_pins") or not live_source(store,original,original_body):
+            return False
     for resource, version in body.get("dependencies", ()):
         dep = repository.policy(resource)
         if not dep or not dep.valid or dep.version != version:
@@ -331,6 +394,12 @@ def eligible_levels(store, row, body):
     category = row["category"]
     if category == "credential":
         return ["credential"]
+    if body.get("address_local"):
+        return ["private"]
+    if body.get("visibility") == "private" and row["resource"].startswith("event/") and category in {"ordinary","name"}:
+        from .address_names import private_fragment
+        if private_fragment(store, row["resource"][6:], body["text"]):
+            return ["private"]
     options = ["private"]
     if body["evidence"] == "invitation":
         if (
@@ -343,6 +412,12 @@ def eligible_levels(store, row, body):
         return options
     if category in {"home", "itinerary", "unknown"} or body["evidence"] in {"relayed", "uncertain"}:
         return options
+    if body.get("address_subject") and body.get("address_explicit") and body["visibility"] == "group":
+        return ["private", "circle"]
+    if body.get("address_subject") and body["address_subject"] != body["actor"]:
+        witnesses = {b["person"] for b in peers(store, row) if not b.get("address_pins") and b.get("address_subject") == body["address_subject"]
+                     and b["thread"] == body["thread"] and b["evidence"] == "natural"}
+        return ["private", "circle"] if len(witnesses) >= 2 else ["private"]
     if category == "venue" and row["fingerprint"]:
         with store.db() as db:
             warnings = db.execute(
@@ -423,6 +498,13 @@ def visible_slice(store, row, body, event):
     tier = level(store, row, body)
     if event.visibility == "public":
         return False
+    if (row["resource"].startswith("event/") and row["category"] in {"name", "ordinary"}
+            and body["visibility"] == "group" and event.thread != body["thread"]):
+        from .address_names import local_passage
+        from .events import get
+        source_event = Event.from_dict(get(store, row["resource"][6:])["event"])
+        if local_passage(store, source_event, event, body["text"]):
+            return False
     if not row["resource"].startswith("event/"):
         from .governance import GovernedContext
 
@@ -451,6 +533,8 @@ def visible_slice(store, row, body, event):
     if event.thread == circle:
         return True
     if event.visibility == "group":
+        if body.get("address_subject"):
+            return False
         # Whole groups require evidence in that group as well, even across accounts/platforms.
         return (
             body["evidence"] != "invitation"
@@ -459,12 +543,18 @@ def visible_slice(store, row, body, event):
     if event.platform not in {"wechat", "qq"}:
         return False
     identities = same_people(store, event)
+    cutoff = body["at"]
+    if body.get("address_subject"):
+        # Compare the name source and group membership at the same precision
+        # and offset, including the member's very first group utterance.
+        from .events import utc_time
+        cutoff = utc_time(cutoff)
     with store.db() as db:
         return bool(
             db.execute(
                 "SELECT 1 FROM core_events WHERE deleted=0 AND conversation=? AND actor=ANY(?) "
                 "AND occurred<=? LIMIT 1",
-                (circle, list(identities), body["at"]),
+                (circle, list(identities), cutoff),
             ).fetchone()
         )
 
@@ -544,12 +634,12 @@ def raw_allowed(store, request, resource, *, dependencies_only=False):
         checked = 0
         while rows := cursor.fetchmany(256):
             checked += len(rows)
-            if checked > limit or not _raw_batch_allowed(store, db, request, rows, skip):
+            if checked > limit or not _raw_batch_allowed(store, db, request, rows, skip, resource):
                 return False
     return True
 
 
-def _raw_batch_allowed(store, db, request, rows, skip):
+def _raw_batch_allowed(store, db, request, rows, skip, root):
     deps = {tuple(pin) for row in rows for pin in row["pins"]}
     if deps:
         anchors = db.execute(
@@ -601,6 +691,9 @@ def _raw_batch_allowed(store, db, request, rows, skip):
                 ).fetchone()
             ):
                 continue
+        if key == root and key.partition("/")[0] in REVIEW_FORMATS:
+            # Reviewed text cannot authorize a complete record's unreviewed routing fields.
+            return False
         # Even a published record can contain real names or exact addresses.
         job = db.execute("SELECT complete FROM privacy_jobs WHERE resource=?", (key,)).fetchone()
         if not job or not job[0]:

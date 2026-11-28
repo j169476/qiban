@@ -10,7 +10,6 @@ from datetime import datetime, timedelta, timezone
 
 from filelock import FileLock, Timeout
 
-from companion_codex.model import terminate_tree, worker_command
 from companion_core.observability import activity
 
 from .cognition import (
@@ -25,6 +24,19 @@ from .cognition import (
 )
 from .errors import AssistantError
 from .media import validated_image_paths
+
+
+def worker_command(project, output, schema, images=()):
+    """Load the optional worker implementation when a model-backed task asks for it."""
+    from companion_codex.model import worker_command as build_command
+
+    return build_command(project, output, schema, images)
+
+
+def terminate_tree(process):
+    from companion_codex.model import terminate_tree as stop_worker
+
+    return stop_worker(process)
 
 
 def readiness(engine):
