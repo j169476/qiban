@@ -6,6 +6,7 @@ preservation write on disk; the staging itself is driven through an injected rec
 """
 import json
 import secrets
+from pathlib import Path
 
 import pytest
 
@@ -38,8 +39,9 @@ class Stager:
 
 
 @pytest.fixture
-def root(tmp_path, service):
+def root(tmp_path, service, monkeypatch):
     """The installation root side of the provider: the original generation's store."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "scripts" / "desktop_probe"))
     base = tmp_path / 'installation'
     (base / 'store' / 'history' / PRESERVATION).mkdir(parents=True, exist_ok=True)
     return base
