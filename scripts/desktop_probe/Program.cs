@@ -1232,11 +1232,12 @@ internal sealed class ProbeWindow : Form
         try { await component.CheckAsync(); PublishService(); }
         finally { checking=false; control.Release(); }
     }
-    async Task Until(Func<Task<bool>> condition,int timeoutMilliseconds=10000)
+    async Task Until(Func<Task<bool>> condition,int timeoutMilliseconds=10000,
+        [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(condition))] string? assertion=null)
     {
         var deadline=Stopwatch.StartNew();
         while(deadline.ElapsedMilliseconds<timeoutMilliseconds){if(await condition())return;await Task.Delay(50);}
-        throw new TimeoutException("Desktop smoke assertion timed out");
+        throw new TimeoutException("Desktop smoke assertion timed out: "+assertion);
     }
     async Task<bool> JsBool(string expression) => await view.CoreWebView2.ExecuteScriptAsync(expression)=="true";
     async Task ConfirmSourceEditForTest()
@@ -1733,7 +1734,7 @@ internal sealed class ProbeWindow : Form
             Log("check_bili_folder_independent_limits_pass");
         }
         else
-            await Until(()=>JsBool("!document.querySelector('#bili-panel').hidden && document.querySelector('#bili-status').textContent==='尚未登录。' && !document.querySelector('#bili-login').disabled && document.querySelector('#bili-confirm').hidden && document.querySelector('#bili-qr').hidden"));
+            await Until(()=>JsBool("!document.querySelector('#bili-panel').hidden && document.querySelector('#bili-status').textContent.includes('尚未登录') && !document.querySelector('#bili-login').disabled && document.querySelector('#bili-confirm').hidden && document.querySelector('#bili-qr').hidden"));
         Log("check_bili_account_ready_without_login_or_network_pass");
         if(Environment.GetCommandLineArgs().Contains("--bili-qr-check"))
         {

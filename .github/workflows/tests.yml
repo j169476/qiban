@@ -63,6 +63,10 @@ jobs:
   postgres:
     runs-on: windows-2025
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
     env:
       COMPANION_TEST_DATABASE: .dev/ci-postgres/connection.json
       COMPANION_REQUIRE_POSTGRES: "1"
@@ -76,7 +80,7 @@ jobs:
       - name: Prepare isolated PostgreSQL
         run: python scripts/ci_postgres.py start
       - name: Run database and service regressions
-        run: python -m pytest -q tests_postgres --junitxml=.dev/postgres-results.xml
+        run: python scripts/run_unit_shard.py --suite postgres --index ${{ matrix.shard }} --count 4
       - name: Stop isolated PostgreSQL
         if: always()
         run: python scripts/ci_postgres.py stop
@@ -84,7 +88,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: postgres-test-results
+          name: postgres-test-results-${{ matrix.shard }}
           retention-days: 7
-          path: .dev/postgres-results.xml
+          path: .dev/postgres-${{ matrix.shard }}.xml
           include-hidden-files: true
