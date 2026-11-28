@@ -5,6 +5,7 @@ import ctypes
 import os
 import subprocess
 import uuid
+from contextlib import contextmanager
 from ctypes import wintypes as w
 
 kernel = ctypes.WinDLL('kernel32', use_last_error=True)
@@ -25,6 +26,21 @@ get_token = bind(security, 'GetTokenInformation', w.BOOL, w.HANDLE, ctypes.c_int
 sid_string = bind(security, 'ConvertSidToStringSidW', w.BOOL, ctypes.c_void_p, ctypes.POINTER(w.LPWSTR))
 sddl = bind(security, 'ConvertStringSecurityDescriptorToSecurityDescriptorW', w.BOOL, w.LPCWSTR, w.DWORD,
             ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(w.DWORD))
+
+
+@contextmanager
+def owned_server_handle(scope, pid):
+    """Pin the postmaster PID to a live process in the bootstrap launcher's Job."""
+    handle = scope.api.OpenProcess(0x1000 | 0x100000, False, pid)  # Query identity and wait.
+    if not handle:
+        raise OSError('Could not open the database process')
+    try:
+        member = w.BOOL()
+        if not scope.api.IsProcessInJob(handle, scope.handle, ctypes.byref(member)) or not member.value:
+            raise OSError('Database process does not belong to this installation')
+        yield handle
+    finally:
+        scope.api.CloseHandle(handle)
 
 
 def user_sid():

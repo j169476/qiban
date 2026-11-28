@@ -22,13 +22,14 @@ import socket
 import subprocess
 import time
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
 
 import installation_generation
 import psycopg
 from credential_vault import VAULT, VaultCredentials
 from filelock import FileLock, Timeout
-from install_windows import PasswordPipe, protect_directory, user_sid
+from install_windows import PasswordPipe, owned_server_handle, protect_directory, user_sid
 from psycopg import sql
 
 from companion_core.errors import AssistantError
@@ -48,6 +49,14 @@ def atomic(path, value):
 
 def read(path):
     return json.loads(path.read_text(encoding='utf8'))
+
+
+def postmaster_pid(data):
+    try:
+        with (data / 'postmaster.pid').open('rb') as pid_file:
+            return int(pid_file.readline())
+    except (OSError, ValueError) as error:
+        raise AssistantError('installation_database_failed', 'Database process ID unavailable') from error
 
 
 def checkpoint(root, phase, pause, **details):
@@ -291,12 +300,19 @@ def locked_initialize(root, binaries, worker, pause):
         with socket.socket() as sock:
             if sock.connect_ex(('127.0.0.1', state['port'])) == 0:
                 raise AssistantError('database_port_in_use', 'Installation port is in use')
-        with (logs/'bootstrap.log').open('ab') as log:
-            server = owned([str(binaries/'postgres.exe'), '-D', str(data), '-p', str(state['port'])], scope,
-                           stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        with (logs/'bootstrap-control.log').open('ab') as log, ExitStack() as handles:
+            # On Windows pg_ctl starts PostgreSQL with an unprivileged token, including
+            # when the desktop inherited an elevated one. Keep all children in our Job.
+            launcher = owned([str(binaries/'pg_ctl.exe'), '-D', str(data), '-o', f"-p {state['port']}",
+                              '-l', str(logs/'bootstrap.log'), '-w', '-t', '30', 'start'], scope,
+                             stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            if launcher.wait(timeout=40) != 0:
+                raise AssistantError('installation_database_failed', 'Bootstrap database unavailable')
+            pid = postmaster_pid(data)
+            server = handles.enter_context(owned_server_handle(scope, pid))
             deadline = time.monotonic()+30
             while True:
-                if server.poll() is not None or time.monotonic() > deadline:
+                if scope.api.WaitForSingleObject(server, 0) != 258 or time.monotonic() > deadline:
                     raise AssistantError('installation_database_failed', 'Bootstrap database unavailable')
                 try:
                     connection = psycopg.connect(**options, autocommit=True)
@@ -360,9 +376,11 @@ def locked_initialize(root, binaries, worker, pause):
             store.database.close()
             store = None
             checkpoint(root, 'validated', pause)
+            if scope.api.WaitForSingleObject(server, 0) != 258 or postmaster_pid(data) != pid:
+                raise AssistantError('installation_stop_failed', 'Bootstrap database identity changed')
             stopped = subprocess.run([str(binaries/'pg_ctl.exe'), '-D', str(data), '-m', 'fast', '-w', '-t', '10', 'stop'],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
-            if stopped.returncode or server.wait(timeout=5):
+            if stopped.returncode or scope.api.WaitForSingleObject(server, 5000) != 0:
                 raise AssistantError('installation_stop_failed', 'Bootstrap database did not stop normally')
     finally:
         if store is not None:
