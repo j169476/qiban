@@ -68,7 +68,20 @@ jobs:
           $storage = Join-Path $app 'resources/storage/Qiban.Storage.exe'
           $resources = (& $storage --check-resources) | ConvertFrom-Json
           if (!$resources.ready -or !$resources.frozen -or $resources.sql_files -lt 25) { throw 'Frozen resource check failed' }
-          Invoke-Checked $shell ('--recovery-check-smoke --data-dir "' + $profile + '"')
+          try {
+            Invoke-Checked $shell ('--recovery-check-smoke --data-dir "' + $profile + '"')
+          } catch {
+            $journal = Join-Path $profile 'logs/events.jsonl'
+            if (Test-Path -LiteralPath $journal) {
+              Get-Content -LiteralPath $journal | ForEach-Object {
+                $event = $_ | ConvertFrom-Json
+                if ($event.name -in 'webview_ready','component_state','startup_failed','shutdown_completed','shutdown_failed') {
+                  $event | Select-Object name,detail | ConvertTo-Json -Depth 5 -Compress
+                }
+              }
+            }
+            throw
+          }
           $events = @(Get-Content (Join-Path $profile 'logs/events.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
           if ('check_recovery_only_ready_pass' -notin $events.name -or $events[-1].detail.detail -ne 'graceful_stop') { throw 'Application did not reach ready and shut down normally' }
           Invoke-Checked $setup $argsSetup
