@@ -80,6 +80,11 @@ jobs:
                 }
               }
             }
+            $bootstrap = Join-Path $profile 'data/installation/logs/bootstrap.log'
+            if (Test-Path -LiteralPath $bootstrap) {
+              Select-String -LiteralPath $bootstrap -Pattern 'administrative permissions','must be started','FATAL:','PANIC:','Permission denied','could not bind','could not open' |
+                ForEach-Object { Write-Host $_.Line }
+            }
             throw
           }
           $events = @(Get-Content (Join-Path $profile 'logs/events.jsonl') | ForEach-Object { $_ | ConvertFrom-Json })
