@@ -1,13 +1,15 @@
 # 栖伴 Linux 后台
 
-索引和合成会话服务可在 Ubuntu 24.04 容器中验证，Windows 管理窗口通过只读 SSH 查看服务状态。需要接收实际平台消息时，在持有账号的 Linux 用户下安装实机桥接器。QQ、微信连接该用户的图形会话，B 站通过与 Windows 共用的插件访问。
+从 GitHub 检出代码并首次部署，参见[Ubuntu 24.04 从源码安装与使用](../../docs/LINUX_INSTALL.md)。
+
+生产工作台由 Linux 用户服务 `qiban-management` 承载，可从本机终端管理，也可通过 SSH 连接 Windows 工作台。B 站通过共享插件直接访问平台。启用 QQ 或微信时，用户服务在私有虚拟显示中运行官方客户端。操作员的终端和图形管理窗口均可断开。[安装、首次登录与持续运行](bridges/README.md)
 
 | 入口 | 可以验证的行为 |
 | --- | --- |
 | [后台服务与文档索引](server/README.md) | 客户端断线期间完成 SQLite FTS5 索引，重连后核对任务与命中结果。 |
 | [共享核心与 PostgreSQL](core/README.md) | 在前一阶段的镜像上运行合成会话，核对权限撤销、重复消息、投递及回执不明时的重启恢复。 |
 | [QQ、微信与 B 站实机桥接](bridges/README.md) | 在 Linux 登录用户的桌面接收已配对的 QQ、微信文本，通过共享 B 站插件收取私信和评论，并按原来信投递回复。 |
-| [Windows 只读管理客户端](../windows-remote/README.md) | 打开普通权限窗口，从本机生成的 `endpoint.json` 连接，校验固定主机密钥并读取状态。 |
+| [Windows 工作台与只读窗口](../windows-remote/README.md) | 工作台以栖伴运行账号管理服务器。实验环境也可为观察者配置只读的 `qiban-status` 账号。 |
 
 ### 构建所需源码
 

@@ -50,12 +50,19 @@
   'portable-preserved-list':60000,'portable-preserved-preview':250000};
  function render(){
   const locked=locking||!identity||identity.locked,enabled=!!identity?.lock_enabled;
-  element('identity-status').textContent=!ready?'后台尚未就绪':`${windowsUser} · ${locked?'栖伴已锁定':enabled?'栖伴已解锁':'已识别本机管理员，无需再次登录'}`;
+  const remote=window.QibanRemote?.active===true;
+  element('identity-status').textContent=!ready?'后台尚未就绪':`${windowsUser} · ${locked?'栖伴已锁定':enabled?'栖伴已解锁':remote?'SSH 身份已验证':'已识别本机管理员，无需再次登录'}`;
   element('unlock-area').hidden=!ready||!locked;
   element('recovery-area').hidden=ready&&!!identity&&!enabled;
   element('recovery-status').textContent=!ready?'后台未连接，密码恢复暂不可用。请先在上方启动应用后台。':!identity?'正在读取应用锁状态……':'';
   for(const id of ['recover-lock','recovery-password','recovery-confirm'])element(id).disabled=recovering||!ready||!identity||!enabled;
   element('recover-lock').textContent=recovering?'正在验证并重设……':'通过 Windows 验证并重设';
+  if(remote){
+   element('recovery-status').textContent='请在服务器以运行栖伴的账号打开终端，执行 qiban-management reset-lock 并输入新应用密码。';
+   for(const id of ['recovery-password','recovery-confirm'])element(id).closest('label').hidden=true;
+   element('recover-lock').hidden=true;
+   const detail=element('recovery-area').querySelector('p:not([id])');if(detail)detail.hidden=true;
+  }
   element('enable-lock').disabled=!ready||locked||enabled;
   element('lock-now').disabled=!ready||locked||!enabled;
   element('disable-lock').disabled=!ready||locked||!enabled;
@@ -139,7 +146,7 @@
  });
  element('disable-lock').onclick=()=>perform(async()=>{
   const password=element('lock-password').value;element('lock-password').value='';
-  identity=await call('lock.disable',{password});render();notice('应用锁已关闭，之后按 Windows 登录身份直接管理。');
+  identity=await call('lock.disable',{password});render();notice(window.QibanRemote?.active?'应用锁已关闭，之后按 SSH 登录身份管理。':'应用锁已关闭，之后按 Windows 登录身份直接管理。');
  });
  element('recover-lock').onclick=async()=>{
   if(recovering)return;

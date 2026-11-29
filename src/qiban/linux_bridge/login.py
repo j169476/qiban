@@ -12,18 +12,30 @@ from companion_core.errors import AssistantError
 
 
 async def human_check(kind):
-    import gi
     from bilibili_api.utils.geetest import Geetest
 
-    gi.require_version("Gtk", "3.0")
-    gi.require_version("WebKit2", "4.1")
-    from gi.repository import Gtk, WebKit2
+    try:
+        import gi
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("WebKit2", "4.1")
+        from gi.repository import Gtk, WebKit2
+    except (ImportError, ValueError):
+        raise AssistantError("desktop_unavailable", "短信验证需要 python3-gi、gir1.2-gtk-3.0 和 gir1.2-webkit2-4.1。") from None
 
+    if not Gtk.init_check()[0]:
+        raise AssistantError("desktop_unavailable", "短信验证需要当前用户的图形会话。可在终端使用 --method qr。")
     check = Geetest()
     await asyncio.wait_for(check.generate_test(kind), 30)
-    await asyncio.to_thread(check.start_geetest_server)
     window = None
     try:
+        # The SDK starts a private loopback HTTP thread. Wait for its startup
+        # before cancelling, so cleanup can always join the worker it created.
+        starting = asyncio.create_task(asyncio.to_thread(check.start_geetest_server))
+        try:
+            await asyncio.shield(starting)
+        except asyncio.CancelledError:
+            await starting
+            raise
         url = check.get_geetest_server_url()
         parsed = urlsplit(url)
         if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port:
@@ -45,7 +57,8 @@ async def human_check(kind):
     finally:
         if window:
             window.destroy()
-        await asyncio.to_thread(check.close_geetest_server)
+        if check.thread is not None:
+            await asyncio.to_thread(check.close_geetest_server)
 
 
 async def sms(store):

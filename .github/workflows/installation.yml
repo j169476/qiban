@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag, for example v1.2.0"
+        description: "Release tag, for example v1.3.0"
         required: true
         type: string
 
@@ -119,6 +119,10 @@ jobs:
           test "$(dpkg-query -W -f='${Version}' qiban)" = "$QIBAN_RELEASE_VERSION"
           qiban-bridges --version
           qiban-bridges --help
+          if dpkg -L qiban | grep -qx /usr/bin/qiban-management; then
+            test "$(qiban-management --version)" = "qiban-management $QIBAN_RELEASE_VERSION"
+            test -x /usr/bin/qiban-connect
+          fi
           dpkg -V qiban
           sudo apt-get install -y --reinstall "$file"
           sudo apt-get purge -y qiban

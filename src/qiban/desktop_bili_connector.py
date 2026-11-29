@@ -104,6 +104,7 @@ def adapter(broker):
         return None
     uid = current["uid"]
     store = BiliRuntimeStore(broker.manager.store,uid)
-    transport = Bilibili(store,BoundCredentials(broker,uid))
+    provider = getattr(broker, "credential_provider", None)
+    transport = Bilibili(store, provider(uid) if provider else BoundCredentials(broker, uid))
     # bind_runtime installs the application-owned host before any work is admitted.
     return DesktopBiliConnector(Engine(store,None,transport),account=uid)

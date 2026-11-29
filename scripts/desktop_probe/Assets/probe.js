@@ -1,8 +1,10 @@
 'use strict';
 const send=action=>window.chrome.webview.postMessage({action});
 for(const action of ['start','stop','pick','tray','exit','uninstall']) document.getElementById(action).onclick=()=>send(action);
+document.getElementById('choose-connection')?.addEventListener('click',()=>send('choose-connection'));
 window.chrome.webview.addEventListener('message',({data})=>{
  if(data.type==='service') {
+  window.QibanRemote={active:data.remote===true};
   document.getElementById('component-title').textContent=data.component==='postgresql'?'本地数据库':'应用后台';
   const label=data.component==='postgresql'?'数据库':'应用后台';
   const labels={stopped:`${label}已停止 · 页面仍可使用`,starting:`正在启动${label}……`,ready:`${label}已连接`,stopping:`正在停止${label}……`,failed:`${label}出现问题 · 页面仍可使用`};
@@ -10,6 +12,14 @@ window.chrome.webview.addEventListener('message',({data})=>{
   document.getElementById('stop').textContent=`停止${label}`;
   document.getElementById('service').textContent=labels[data.state];
   document.getElementById('home-service').textContent=labels[data.state];
+  if(data.remote){
+   document.getElementById('uninstall').hidden=true;
+   document.getElementById('component-title').textContent='Linux 服务器';
+   document.getElementById('start').textContent='连接服务器';
+   document.getElementById('stop').textContent='断开连接';
+   const state={ready:'远程后台已连接',stopped:'SSH 已断开',starting:'正在连接服务器',failed:'SSH 连接失败'};
+   for(const id of ['service','home-service'])document.getElementById(id).textContent=state[data.state]||data.state;
+  }
   const list=document.getElementById('components');list.replaceChildren();
   if(data.members.length>1)for(const member of data.members){const item=document.createElement('li');const name={'installation':'本机资料准备','postgresql':'数据库','upgrade-confirm':'升级校验','encrypted-storage':'加密资料后台'}[member.id]||'应用组件';const state={stopped:'已停止',starting:'启动中',ready:'已就绪',stopping:'停止中',failed:'失败'}[member.state];item.textContent=`${name}：${state}`;list.appendChild(item);}
   document.body.dataset.service=data.ready?'ready':'offline';

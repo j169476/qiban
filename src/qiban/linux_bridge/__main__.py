@@ -13,7 +13,7 @@ from filelock import FileLock
 from companion_core.contracts import Event
 from companion_core.errors import AssistantError
 from companion_core.reply_authorization import ReplyAuthorizations
-from qiban import __version__
+from qiban.linux_bridge import __version__
 
 from . import service
 from .desktop import bind, routes
@@ -31,7 +31,7 @@ def arguments(argv):
     watch.add_argument("--interval", type=int, default=20, choices=range(5, 601), metavar="5..600")
     login = subs.add_parser("login")
     login.add_argument("platform", choices=["bilibili"])
-    login.add_argument("--method", choices=["qr", "sms"], default="sms")
+    login.add_argument("--method", choices=["qr", "sms"], default="qr")
     pair = subs.add_parser("pair")
     pair.add_argument("platform", choices=["qq", "wechat"])
     pair.add_argument("--account", required=True)
@@ -72,8 +72,8 @@ async def operate(args, store):
         from bili_assistant.credentials import login
         return await login(store)
     if op == "pair":
-        from .atspi import NativeDesktop
-        ui = NativeDesktop(store.runtime / "desktop-ui.lock")
+        from .desktop import desktop_ui
+        ui = desktop_ui(store)
         witness = sys.stdin.readline().rstrip("\r\n") if args.witness_stdin else getpass("已从对端核实的唯一配对消息 ")
         key = "linux-desktop-account:" + args.platform
         with store.lock:
@@ -105,10 +105,19 @@ async def operate(args, store):
         ports = [service.adapter(store, args.platform)] if (
             args.platform == "bilibili" and store.read("manifest")["data"]["account_uid"]) else []
         core = Companion(store, None, service.LocalOwner(), ports, run_key="linux-bridge-run:" + args.platform)
-        return core.stop("operator_stop")
-    core = service.runtime(store, args.platform)
+        result = core.stop("operator_stop")
+        if args.platform in ("qq", "wechat"):
+            from .managed_clients import set_enabled
+            set_enabled(args.platform, False)
+        return result
     if op == "start":
+        if args.platform in ("qq", "wechat"):
+            from .managed_clients import set_enabled
+            core = service.runtime(store, args.platform, client_control=set_enabled)
+        else:
+            core = service.runtime(store, args.platform)
         return core.start()
+    core = service.runtime(store, args.platform)
     if op == "poll":
         return await service.poll(core)
     if op == "reply":

@@ -3,7 +3,7 @@ import logging
 import os
 import re
 from collections import OrderedDict
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path
 from threading import Lock
 
@@ -11,6 +11,7 @@ from .retrieval import scores
 
 logger = logging.getLogger(__name__)
 MODEL_DIR = Path(__file__).with_name("history_model")
+ENCODER_LOAD_LOCK = Lock()
 # A speaker preference applies to direct questions about oneself. General requests
 # such as "帮我问问阿禾" and shared plans ("我们") keep the ordinary group ranking.
 SELF_QUESTION = re.compile(r"(?:^|[，。？！、\s]|现在|上次说|之前说|记得)(?:我(?:自己|给|养|在|用|的|原来|之前|上次|叫|最))")
@@ -52,19 +53,28 @@ def shared_encoder(directory):
 
 
 class HybridHistory:
-    def __init__(self, encoder):
-        self.encoder = encoder
+    def __init__(self, encoder, *, directory=None):
+        self.directory = directory
+        if directory is None:
+            self.encoder = encoder
         self.cache = OrderedDict()
         self.lock = Lock()
 
     @classmethod
     def configured(cls):
         override = os.getenv("QIBAN_HYBRID_HISTORY_DIR")
+        return cls(None, directory=Path(override).resolve() if override else MODEL_DIR)
+
+    @cached_property
+    def encoder(self):
+        # Opening a runtime with no authorized history to rank does not require
+        # an ONNX session. Concurrent first queries share one read-only model.
         try:
-            return cls(shared_encoder(Path(override).resolve() if override else MODEL_DIR))
+            with ENCODER_LOAD_LOCK:
+                return shared_encoder(self.directory)
         except Exception as exc:
             logger.warning("Local history vectors unavailable (%s)", type(exc).__name__)
-            return cls(None)
+            return None
 
     def encode(self, texts):
         try:

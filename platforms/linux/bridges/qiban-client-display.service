@@ -1,0 +1,13 @@
+[Unit]
+Description=Private X11 display for the enabled Qiban native clients
+StopWhenUnneeded=yes
+
+[Service]
+Type=notify
+NotifyAccess=all
+RuntimeDirectory=qiban-clients
+RuntimeDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/qiban-clients display
+TimeoutStartSec=30
+TimeoutStopSec=10

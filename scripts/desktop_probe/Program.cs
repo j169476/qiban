@@ -22,6 +22,10 @@ internal static class Program
     internal static string? StackSpecPath;
     internal static string? PostgresSpecPath;
     internal static bool ManagedInstall;
+    internal static string? RemoteProfile;
+    internal static string? RemoteTargetDisplay;
+    internal static string? RemoteSmokeReport;
+    internal static bool RemoteFixtureSmoke;
     internal static bool FailureSmoke;
     internal static bool Smoke;
     internal static bool LifecycleWindow;
@@ -170,7 +174,28 @@ internal static class Program
         int qqTargetsIndex=Array.IndexOf(args,"--qq-targets-inspect");
         QQTargetsInspect=qqTargetsIndex>=0?Path.GetFullPath(args[qqTargetsIndex+1]):null;
         int index = Array.IndexOf(args, "--data-dir");
-        Paths = new AppPaths(index >= 0 ? args[index + 1] : null);
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        if (!DesktopConnectionDialog.SelectMode(args, out RemoteProfile)) return 0;
+        RemoteFixtureSmoke=args.Contains("--remote-fixture-smoke");
+        int remoteSmoke = Array.IndexOf(args, RemoteFixtureSmoke?"--remote-fixture-smoke":"--remote-smoke");
+        if (remoteSmoke >= 0 && (RemoteProfile is null || remoteSmoke+1 >= args.Length)) return 2;
+        RemoteSmokeReport = remoteSmoke >= 0 ? Path.GetFullPath(args[remoteSmoke+1]) : null;
+        string? dataRoot = index >= 0 ? args[index + 1] : null;
+        RemoteClientIdentity? selected;
+        try{selected=RemoteProfile is null?null:new RemoteClientIdentity(RemoteProfile);}
+        catch(Exception error) when(error is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or InvalidOperationException or ArgumentException or KeyNotFoundException or FormatException)
+        {
+            if(RemoteSmokeReport is not null)File.WriteAllText(RemoteSmokeReport,"{\"ok\":false,\"error\":\"invalid_profile\"}");
+            else MessageBox.Show("连接文件或主机校验文件不可用。请核对路径与文件内容。","栖伴 · SSH 连接");
+            return 1;
+        }
+        using var connectionIdentity=selected;
+        RemoteTargetDisplay=selected?.DisplayName;
+        if (RemoteFixtureSmoke && (index<0 || selected?.Host is not ("127.0.0.1" or "::1" or "localhost"))) return 2;
+        if (selected is not null) dataRoot=selected.DirectoryFor(dataRoot);
+        Paths = new AppPaths(dataRoot);
         Paths.Prepare();
         Instance = "QibanDesktopProbe-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             Environment.UserName + "|" + Data.ToUpperInvariant())))[..24];
@@ -179,9 +204,6 @@ internal static class Program
         if (!first) { activate.Set(); return 0; }
         try
         {
-            Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
             // R1.5／R7.5: WebView2 is the window's only hard dependency. A missing runtime is
             // prepared natively before the main window exists, so the journal entry, event
             // wiring and backend start below still happen exactly once. An installed runtime
@@ -196,7 +218,7 @@ internal static class Program
     }
 }
 
-internal sealed class ProbeWindow : Form
+internal sealed partial class ProbeWindow : Form
 {
     const string Origin = "https://qiban.internal";
     readonly WebView2 view = new() { Dock = DockStyle.Fill };
@@ -242,7 +264,7 @@ internal sealed class ProbeWindow : Form
     {
         ["/"]="index.html", ["/manual"]="manual.html", ["/uninstall"]="uninstall.html",
         ["/uninstall.js"]="uninstall.js", ["/feedback.js"]="feedback.js", ["/auto-read.js"]="auto-read.js", ["/help.js"]="help.js", ["/help.css"]="help.css", ["/contacts.js"]="contacts.js", ["/model-choice.js"]="model-choice.js", ["/dragon-rest.svg"]="dragon-rest.svg",
-        ["/probe.css"]="probe.css", ["/probe.js"]="probe.js",
+        ["/probe.css"]="probe.css", ["/probe.js"]="probe.js", ["/linux-bridges.js"]="linux-bridges.js",
         ["/house.css"]="house.css", ["/house.js"]="house.js",
         ["/room-player.js"]="room-player.js", ["/room-scene.css"]="room-scene.css", ["/room-assets.js"]="room-assets.js",
         ["/public-reader.js"]="public-reader.js", ["/public-content.js"]="public-content.js",
@@ -274,7 +296,8 @@ internal sealed class ProbeWindow : Form
             if (name.StartsWith("room-stills/", StringComparison.Ordinal) && name.EndsWith(".webp", StringComparison.Ordinal))
                 resources.Add("/" + name, name);
         activate = activation;
-        component = Program.ShutdownInspect ? new ComponentGroup(ProbeService.Definition(pipeName,"ignore-stop") with {WaitForExplicitForce=true})
+        component = IsRemote ? new ComponentGroup(ProbeService.Definition(pipeName))
+            : Program.ShutdownInspect ? new ComponentGroup(ProbeService.Definition(pipeName,"ignore-stop") with {WaitForExplicitForce=true})
             : Program.ManagedInstall ? InstallationComponent.Group(Path.Combine(Program.Paths.Data,"installation"),AppContext.BaseDirectory,pipeName)
             : Program.StackSpecPath is not null ? StorageComponent.CreateStack(Program.StackSpecPath,pipeName)
             : new ComponentGroup(Program.PostgresSpecPath is null ? ProbeService.Definition(pipeName) : PostgresComponent.Definition(Program.PostgresSpecPath,pipeName));
@@ -294,6 +317,7 @@ internal sealed class ProbeWindow : Form
             }
         };
         Text = "栖伴 Qiban";
+        if (IsRemote) Text = "栖伴 · 远程工作台";
         Icon = LoadApplicationIcon();
         if(Program.UninstallPrepare)
         {
@@ -312,9 +336,11 @@ internal sealed class ProbeWindow : Form
         Controls.Add(fallback); Controls.Add(view); view.Visible = false;
         shutdownPanel.Controls.Add(shutdownText);shutdownPanel.Controls.Add(forceExit);
         Controls.Add(shutdownPanel);Controls.Add(recoveryStatus);
+        if (IsRemote) SetUpConnectionBar();
         forceExit.Click+=(_,_)=>ForceExit();
         var menu = new ContextMenuStrip();
         menu.Items.Add("打开栖伴", null, (_, _) => RestoreWindow());
+        if (!Program.UninstallPrepare) menu.Items.Add("选择其他连接…", null, (_, _) => DesktopConnectionDialog.Launch());
         menu.Items.Add("退出栖伴", null, (_, _) => Exit());
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (_, _) => RestoreWindow();
@@ -322,6 +348,7 @@ internal sealed class ProbeWindow : Form
         {
             if(Program.UninstallPrepare && !exiting && e.CloseReason==CloseReason.UserClosing)
             {e.Cancel=true;Exit();return;}
+            if (IsRemote && !exiting && e.CloseReason == CloseReason.UserClosing) { e.Cancel=true;Exit();return; }
             if (!exiting && e.CloseReason == CloseReason.UserClosing)
             {
                 e.Cancel=true;
@@ -335,7 +362,7 @@ internal sealed class ProbeWindow : Form
         poll.Tick += async (_, _) =>
         {
             await CheckService();
-            if(recoveryNotice.ShouldDismiss(clock.ElapsedMilliseconds, component.State=="ready"))
+            if(!IsRemote && recoveryNotice.ShouldDismiss(clock.ElapsedMilliseconds, component.State=="ready"))
                 recoveryStatus.Visible=false;
         };
         Shown += async (_, _) => await Initialize();
@@ -367,8 +394,8 @@ internal sealed class ProbeWindow : Form
     {
         try
         {
-            journal.Begin();journalStarted=true;
-            if(journal.NeedsRecovery)
+            if(!IsRemote){journal.Begin();journalStarted=true;}
+            if(journalStarted && journal.NeedsRecovery)
             {
                 recoveryNotice.Checking();
                 recoveryStatus.Text="上次未正常退出，正在检查数据库恢复、资料密钥和关键资料……";
@@ -412,6 +439,12 @@ internal sealed class ProbeWindow : Form
                 while (WaitHandle.WaitAny([activate, lifetime.Token.WaitHandle]) == 0)
                     if (!IsDisposed && IsHandleCreated) BeginInvoke(RestoreWindow);
             });
+            if (IsRemote)
+            {
+                await ConnectRemote();
+                if (Program.RemoteSmokeReport is not null) await RemoteSmoke(Program.RemoteSmokeReport);
+                return;
+            }
             if(Program.UninstallPrepare)
             {
                 // The preparation page starts nothing by itself: the backend runs only when the
@@ -468,6 +501,7 @@ internal sealed class ProbeWindow : Form
         {
             Result = 1; Log("startup_failed", new { type=error.GetType().Name, error.Message });
             fallback.Text = "窗口组件未能启动。请查看本机诊断记录。"; fallback.BringToFront();
+            if (Program.RemoteSmokeReport is not null) Exit();
             if (Program.Smoke || Program.UninstallSmoke || Program.ModelCancelSmoke || Program.AccountPickerSmoke || Program.RecoveryCheckSmoke || Program.ShutdownSmoke) { SaveResult(false); Exit(); }
         }
     }
@@ -485,10 +519,12 @@ internal sealed class ProbeWindow : Form
     async Task Receive(CoreWebView2WebMessageReceivedEventArgs e)
     {
         if (!Allowed(e.Source)) return;
+        receivingSession.Value=remote;
         try
         {
             using var message = JsonDocument.Parse(e.WebMessageAsJson);
             if (message.RootElement.ValueKind != JsonValueKind.Object || !message.RootElement.TryGetProperty("action", out var action) || action.ValueKind != JsonValueKind.String) { Log("invalid_message_rejected"); return; }
+            if (IsRemote && action.GetString()!.StartsWith("uninstall",StringComparison.Ordinal)) return;
             switch (action.GetString())
             {
                 case "recover-lock": await RecoverLock(message.RootElement); break;
@@ -502,20 +538,28 @@ internal sealed class ProbeWindow : Form
                 case "portable-preserved-preview": await PortablePreservedPreview(message.RootElement); break;
                 case "portable-restore": await PortableSwitch(message.RootElement); break;
                 case "portable-cancel": await PortableCancel(message.RootElement); break;
-                case "wechat-client-login": await OpenWechatLogin(); break;
+                case "wechat-client-login":
+                    if (IsRemote)
+                    {
+                        var request=JsonSerializer.SerializeToElement(new {action="management",operation="wechat.client_login",arguments=new{},request_id=Guid.NewGuid().ToString("N")});
+                        var result=await CallInstance(null,request);
+                        Post(new {type="wechat-login",message=result.GetProperty("ok").GetBoolean()?"请在 Linux 桌面打开的微信窗口中完成登录。":DesktopPortable.Read(result,"message")});
+                    }
+                    else await OpenWechatLogin();
+                    break;
                 case "bili-browser-login": await LoginBiliBrowser(message.RootElement); break;
                 case "library-replace": await LibraryVersionFile(message.RootElement,true); break;
                 case "library-export-version": await LibraryVersionFile(message.RootElement,false); break;
                 case "management":
-                    if(!Program.ManagedInstall || component.State!="ready" || backend is null)
+                    if(!ReadyForManagement)
                     {Post(new{type="management",request_id=message.RootElement.GetProperty("request_id").GetString(),response=new{ok=false,error="management_unavailable",message="后台尚未就绪"}});break;}
                     await control.WaitAsync();
                     try
                     {
-                        if(exiting || component.State!="ready" || backend is null)throw new IOException("management_unavailable");
+                        if(exiting || !ReadyForManagement)throw new IOException("management_unavailable");
                         var request=message.RootElement;
                         string? operation=request.GetProperty("operation").GetString();
-                        if(operation is "library.replace" or "library.export")
+                        if(operation is "library.replace" or "library.export" || IsRemote && operation is ("files.import_file" or "stickers.import_file" or "bili.browser_complete"))
                         {
                             Post(new{type="management",request_id=request.GetProperty("request_id").GetString(),
                                 response=NativeError("native_picker_required","请通过文件选择器完成此操作。")});
@@ -536,14 +580,18 @@ internal sealed class ProbeWindow : Form
                             request=JsonSerializer.SerializeToElement(new{action="management",operation,request_id=request.GetProperty("request_id"),
                                 arguments=new{session=arguments.GetProperty("session"),text=arguments.GetProperty("text"),nonce=arguments.GetProperty("nonce"),files}});
                         }
-                        var response=await StorageComponent.Call(pipeName+"-storage",backend,request);
-                        if(message.RootElement.GetProperty("operation").GetString()=="model.open" && response.GetProperty("ok").GetBoolean())
+                        var response=await CallInstance(backend,request);
+                        if(operation=="model.open" && response.GetProperty("ok").GetBoolean() &&
+                            !(IsRemote && response.GetProperty("result").TryGetProperty("opened", out var opened) && opened.ValueKind==JsonValueKind.True))
                         {
                             var url=response.GetProperty("result").GetProperty("url").GetString();
-                            if(!Uri.TryCreate(url,UriKind.Absolute,out var uri) || uri.Scheme!="https" || uri.Port!=443
-                                || uri.UserInfo!="" || uri.Host is not ("auth.openai.com" or "chatgpt.com"))throw new IOException("model_login_origin");
-                            try{Process.Start(new ProcessStartInfo(uri.AbsoluteUri){UseShellExecute=true});}
-                            catch(System.ComponentModel.Win32Exception){throw new IOException("model_login_browser_unavailable");}
+                            var uri=ModelLoginUri(url);
+                            if(IsRemote) await remoteLogin!.OpenAsync(uri.AbsoluteUri,receivingSession.Value!);
+                            else
+                            {
+                                try{Process.Start(new ProcessStartInfo(uri.AbsoluteUri){UseShellExecute=true});}
+                                catch(System.ComponentModel.Win32Exception){throw new IOException("model_login_browser_unavailable");}
+                            }
                             response=JsonSerializer.SerializeToElement(new{ok=true,result=new{opened=true}});
                         }
                         if (!response.GetProperty("ok").GetBoolean()) Log("management_failed");
@@ -557,7 +605,8 @@ internal sealed class ProbeWindow : Form
                 // Uninstall preparation. The page never removes anything and never starts the
                 // installer's uninstaller on its own: it asks, and this window answers from one
                 // session that only a real backup success (or the person's own skip) unlocks.
-                case "uninstall": BeginUninstallPreparation(); break;
+                case "uninstall": if(!IsRemote)BeginUninstallPreparation(); break;
+                case "choose-connection": if (!Program.UninstallPrepare) DesktopConnectionDialog.Launch(); break;
                 case "uninstall-status": PostUninstall(); break;
                 case "uninstall-backup": await UninstallBackup(); break;
                 case "uninstall-skip": SkipBackup(); break;
@@ -632,8 +681,7 @@ internal sealed class ProbeWindow : Form
             await control.WaitAsync(lifetime.Token);
             try
             {
-                if(exiting || !Program.ManagedInstall || expected is null || !ReferenceEquals(expected,backend) ||
-                    epoch!=controlEpoch || component.State!="ready")throw new IOException("bili_login_instance_changed");
+                if(exiting || !ReadyForManagement || !ReferenceEquals(expected,backend) || epoch!=controlEpoch)throw new IOException("bili_login_instance_changed");
                 return await RecordCall(expected,id!,operation,arguments);
             }
             finally{control.Release();}
@@ -671,7 +719,7 @@ internal sealed class ProbeWindow : Form
         void Reply(JsonElement response)=>Post(new{type="management",request_id=id,response});
         var server=backend;
         var epoch=controlEpoch;
-        if(exiting || !Program.ManagedInstall || server is null || component.State!="ready")
+        if(exiting || !ReadyForManagement)
         {Reply(NativeError("management_unavailable","后台尚未就绪。"));return;}
         Task<JsonElement> Exchange(string requestId,string operation,object arguments)=>
             PortableSend(server,epoch,JsonSerializer.SerializeToElement(new{action="management",operation,arguments,request_id=requestId}));
@@ -714,14 +762,14 @@ internal sealed class ProbeWindow : Form
         await control.WaitAsync(lifetime.Token);
         try
         {
-            if(exiting || !Program.ManagedInstall || backend is null || component.State!="ready")throw new IOException("management_unavailable");
-            var status=await StorageComponent.Call(pipeName+"-storage",backend,JsonSerializer.SerializeToElement(new{
+            if(exiting || !ReadyForManagement)throw new IOException("management_unavailable");
+            var status=await CallInstance(backend,JsonSerializer.SerializeToElement(new{
                 action="management",operation="files.list",arguments=new{after="",limit=1},request_id=Guid.NewGuid().ToString("N")}));
             if(!status.GetProperty("ok").GetBoolean()){Post(new{type="management",request_id=id.GetString(),response=status});return;}
             using var dialog=new OpenFileDialog{Title="选择要导入文件库的文件",CheckFileExists=true,Multiselect=false,Filter="所有文件|*.*"};
             if(dialog.ShowDialog(this)!=DialogResult.OK)
             {Post(new{type="management",request_id=id.GetString(),response=new{ok=false,error="cancelled",message="已取消导入，文件库未改变。"}});return;}
-            var response=await StorageComponent.Call(pipeName+"-storage",backend,JsonSerializer.SerializeToElement(new{
+            var response=await CallInstance(backend,JsonSerializer.SerializeToElement(new{
                 action="management",operation="files.import_file",arguments=new{path=dialog.FileName,tags},request_id=id.GetString()}));
             Post(new{type="management",request_id=id.GetString(),response});
         }
@@ -737,15 +785,15 @@ internal sealed class ProbeWindow : Form
         await control.WaitAsync(lifetime.Token);
         try
         {
-            if(exiting || !Program.ManagedInstall || backend is null || component.State!="ready")throw new IOException("management_unavailable");
-            var status=await StorageComponent.Call(pipeName+"-storage",backend,JsonSerializer.SerializeToElement(new{
+            if(exiting || !ReadyForManagement)throw new IOException("management_unavailable");
+            var status=await CallInstance(backend,JsonSerializer.SerializeToElement(new{
                 action="management",operation="stickers.list",arguments=new{after="",limit=1},request_id=Guid.NewGuid().ToString("N")}));
             if(!status.GetProperty("ok").GetBoolean()){Post(new{type="management",request_id=id.GetString(),response=status});return;}
             using var dialog=new OpenFileDialog{Title="选择要导入表情库的图片",CheckFileExists=true,Multiselect=false,Filter="图片|*.png;*.jpg;*.jpeg;*.webp;*.gif"};
             if(dialog.ShowDialog(this)!=DialogResult.OK)
             {Post(new{type="management",request_id=id.GetString(),response=new{ok=false,error="cancelled",message="已取消导入，表情库未改变。"}});return;}
             string label=string.IsNullOrWhiteSpace(name.GetString())?Path.GetFileNameWithoutExtension(dialog.FileName):name.GetString()!;
-            var response=await StorageComponent.Call(pipeName+"-storage",backend,JsonSerializer.SerializeToElement(new{
+            var response=await CallInstance(backend,JsonSerializer.SerializeToElement(new{
                 action="management",operation="stickers.import_file",arguments=new{path=dialog.FileName,name=label,tags},request_id=id.GetString()}));
             Post(new{type="management",request_id=id.GetString(),response});
         }
@@ -785,10 +833,10 @@ internal sealed class ProbeWindow : Form
         {Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
     static string RecordLine<T>(string request,string operation,T arguments)=>
         JsonSerializer.Serialize(new{action="management",operation,arguments,request_id=request},PipeJson);
-    async Task<JsonElement> RecordCall<T>(Process server,string request,string operation,T arguments)
+    async Task<JsonElement> RecordCall<T>(Process? server,string request,string operation,T arguments)
     {
         using var document=JsonDocument.Parse(RecordLine(request,operation,arguments));
-        return await StorageComponent.Call(pipeName+"-storage",server,document.RootElement.Clone());
+        return await CallInstance(server,document.RootElement.Clone());
     }
     async Task ExportRecord(JsonElement message)
     {
@@ -798,7 +846,7 @@ internal sealed class ProbeWindow : Form
         try
         {
             var server=backend;
-            if(exiting || !Program.ManagedInstall || server is null || component.State!="ready")
+            if(exiting || !ReadyForManagement)
             {Reply(NativeError("management_unavailable","后台尚未就绪"));return;}
             // Authorize before any window appears, then revalidate after the picker.
             var status=await RecordCall(server,Guid.NewGuid().ToString("N"),"records.list",new{kind,after="",limit=1});
@@ -838,7 +886,7 @@ internal sealed class ProbeWindow : Form
         try
         {
             var server=backend;
-            if(exiting || !Program.ManagedInstall || server is null || component.State!="ready")
+            if(exiting || !ReadyForManagement)
             {Reply(NativeError("management_unavailable","后台尚未就绪"));return;}
             var status=await RecordCall(server,Guid.NewGuid().ToString("N"),"records.list",new{kind,after="",limit=1});
             if(!status.GetProperty("ok").GetBoolean()){Reply(status);return;}
@@ -877,7 +925,7 @@ internal sealed class ProbeWindow : Form
             if(previewLine.Length>262144)
             {Reply(NativeError("import_too_large","所选文件超出本次导入的读取上限，请先缩小文件。"));return;}
             using var previewDocument=JsonDocument.Parse(previewLine);
-            var preview=await StorageComponent.Call(pipeName+"-storage",server,previewDocument.RootElement.Clone());
+            var preview=await CallInstance(server,previewDocument.RootElement.Clone());
             if(!preview.GetProperty("ok").GetBoolean()){Reply(preview);return;}
             Log("record_import_preview_ready");Reply(preview);
         }
@@ -892,7 +940,7 @@ internal sealed class ProbeWindow : Form
             || !message.TryGetProperty("password",out var password) || password.ValueKind!=JsonValueKind.String)
         {Log("invalid_message_rejected");return;}
         void Reply(JsonElement response)=>Post(new{type="management",request_id=id.GetString(),response});
-        if(recovering || !Program.ManagedInstall || backend is null || component.State!="ready")
+        if(recovering || !ReadyForManagement)
         {Reply(JsonSerializer.SerializeToElement(new{ok=false,error="recovery_unavailable",message="后台尚未就绪或正在验证，请稍后再试。"}));return;}
         recovering=true;
         var expected=backend;long epoch=controlEpoch;
@@ -901,8 +949,8 @@ internal sealed class ProbeWindow : Form
             await control.WaitAsync(lifetime.Token);
             try
             {
-                if(exiting || epoch!=controlEpoch || !ReferenceEquals(expected,backend) || component.State!="ready")throw new IOException("recovery_instance_changed");
-                return await StorageComponent.Call(pipeName+"-storage",expected,
+                if(exiting || epoch!=controlEpoch || !ReferenceEquals(expected,backend) || !ReadyForManagement)throw new IOException("recovery_instance_changed");
+                return await CallInstance(expected,
                     JsonSerializer.SerializeToElement(new{action="desktop-recovery",operation,arguments}));
             }
             finally{control.Release();}
@@ -925,7 +973,7 @@ internal sealed class ProbeWindow : Form
             || !message.TryGetProperty("token",out var preview) || preview.ValueKind!=JsonValueKind.String)
         {Log("invalid_message_rejected");return;}
         void Reply(JsonElement response)=>Post(new{type="management",request_id=id.GetString(),response});
-        if(recovering || !Program.ManagedInstall || backend is null || component.State!="ready")
+        if(recovering || !ReadyForManagement)
         {Reply(JsonSerializer.SerializeToElement(new{ok=false,error="restore_unavailable",message="后台尚未就绪或正在验证，请稍后再试。"}));return;}
         recovering=true;
         var expected=backend;long epoch=controlEpoch;
@@ -934,8 +982,8 @@ internal sealed class ProbeWindow : Form
             await control.WaitAsync(lifetime.Token);
             try
             {
-                if(exiting || epoch!=controlEpoch || !ReferenceEquals(expected,backend) || component.State!="ready")throw new IOException("restore_instance_changed");
-                return await StorageComponent.Call(pipeName+"-storage",expected,
+                if(exiting || epoch!=controlEpoch || !ReferenceEquals(expected,backend) || !ReadyForManagement)throw new IOException("restore_instance_changed");
+                return await CallInstance(expected,
                     JsonSerializer.SerializeToElement(new{action="desktop-restore",operation,arguments}));
             }
             finally{control.Release();}
@@ -956,16 +1004,16 @@ internal sealed class ProbeWindow : Form
     // password is forwarded to the private storage pipe and is never logged, echoed back,
     // stored or repeated in an error message.
     void PortableReply(string request,JsonElement response)=>Post(new{type="management",request_id=request,response});
-    async Task<JsonElement> PortableSend(Process expected,long epoch,JsonElement request)
+    async Task<JsonElement> PortableSend(Process? expected,long epoch,JsonElement request)
     {
         await control.WaitAsync(lifetime.Token);
         try
         {
             // The epoch is the one captured before any picker or Windows prompt: a lifecycle
             // change during a dialog invalidates the whole transfer, not only its next call.
-            if(exiting || epoch!=controlEpoch || !ReferenceEquals(expected,backend) || component.State!="ready")
+            if(exiting || epoch!=controlEpoch || !ReferenceEquals(expected,backend) || !ReadyForManagement)
                 throw new IOException("portable_instance_changed");
-            return await StorageComponent.Call(pipeName+"-storage",expected,request);
+            return await CallInstance(expected,request);
         }
         finally{control.Release();}
     }
@@ -973,7 +1021,6 @@ internal sealed class ProbeWindow : Form
     // cannot answer or for a locked session; every real operation checks again.
     static JsonElement PortableSessionStatus()=>JsonSerializer.SerializeToElement(new{
         action="management",operation="session.status",arguments=new{},request_id=Guid.NewGuid().ToString("N")});
-    static bool PortableUsable(Process? server)=>Program.ManagedInstall && server is {HasExited:false};
     // Returns the reply it also posted, so an uninstall preparation run can record a real exported
     // pair as this run's backup without reading anything back from the page.
     async Task<JsonElement> PortableExport(JsonElement message)
@@ -981,7 +1028,7 @@ internal sealed class ProbeWindow : Form
         if(!DesktopPortable.TryPassword("portable-export",message,out var id,out var password)){Log("invalid_message_rejected");return default;}
         if(portableBusy || recovering){var busy=NativeError("portable_busy","上一项便携备份操作尚未完成，请稍后再试。");PortableReply(id,busy);return busy;}
         var expected=backend;
-        if(exiting || !PortableUsable(expected) || component.State!="ready")
+        if(exiting || !ReadyForManagement)
         {var missing=NativeError("management_unavailable","后台尚未就绪，暂时无法导出便携备份。");PortableReply(id,missing);return missing;}
         long epoch=controlEpoch;
         DesktopPortable.Exchange exchange=(operation,arguments)=>PortableSend(expected!,epoch,DesktopPortable.Envelope(operation,arguments));
@@ -1010,7 +1057,7 @@ internal sealed class ProbeWindow : Form
         if(!DesktopPortable.TryPassword("portable-preview",message,out var id,out var password)){Log("invalid_message_rejected");return;}
         if(portableBusy || recovering){PortableReply(id,NativeError("portable_busy","上一项便携备份操作尚未完成，请稍后再试。"));return;}
         var expected=backend;
-        if(exiting || !PortableUsable(expected) || component.State!="ready")
+        if(exiting || !ReadyForManagement)
         {PortableReply(id,NativeError("management_unavailable","后台尚未就绪，暂时无法预览便携备份。"));return;}
         long epoch=controlEpoch;
         DesktopPortable.Exchange exchange=(operation,arguments)=>PortableSend(expected!,epoch,DesktopPortable.Envelope(operation,arguments));
@@ -1046,7 +1093,7 @@ internal sealed class ProbeWindow : Form
         if(!DesktopPreserved.TryList(message,out var id,out var after)){Log("invalid_message_rejected");return;}
         if(portableBusy || recovering){PortableReply(id,NativeError("portable_busy","上一项便携备份操作尚未完成，请稍后再试。"));return;}
         var expected=backend;
-        if(exiting || !PortableUsable(expected) || component.State!="ready")
+        if(exiting || !ReadyForManagement)
         {PortableReply(id,NativeError("management_unavailable","后台尚未就绪，暂时无法读取本机保全资料。"));return;}
         long epoch=controlEpoch;
         DesktopPortable.Exchange exchange=(operation,arguments)=>PortableSend(expected!,epoch,DesktopPortable.Envelope(operation,arguments));
@@ -1069,7 +1116,7 @@ internal sealed class ProbeWindow : Form
         if(!DesktopPreserved.TryPreview(message,out var id,out var handle)){Log("invalid_message_rejected");return;}
         if(portableBusy || recovering){PortableReply(id,NativeError("portable_busy","上一项便携备份操作尚未完成，请稍后再试。"));return;}
         var expected=backend;
-        if(exiting || !PortableUsable(expected) || component.State!="ready")
+        if(exiting || !ReadyForManagement)
         {PortableReply(id,NativeError("management_unavailable","后台尚未就绪，暂时无法预览本机保全资料。"));return;}
         long epoch=controlEpoch;
         DesktopPortable.Exchange exchange=(operation,arguments)=>PortableSend(expected!,epoch,DesktopPortable.Envelope(operation,arguments));
@@ -1095,7 +1142,7 @@ internal sealed class ProbeWindow : Form
         if(!DesktopPortable.TryToken(message,out var id,out var token)){Log("invalid_message_rejected");return;}
         if(portableBusy || recovering){PortableReply(id,NativeError("portable_busy","本次导入尚未结束，请稍后再确认。"));return;}
         var expected=backend;
-        if(exiting || !PortableUsable(expected) || component.State!="ready")
+        if(exiting || !ReadyForManagement)
         {PortableReply(id,NativeError("management_unavailable","后台尚未就绪，暂时无法恢复。"));return;}
         long epoch=controlEpoch;
         DesktopPortable.Exchange exchange=(operation,arguments)=>PortableSend(expected!,epoch,DesktopPortable.Envelope(operation,arguments));
@@ -1136,7 +1183,9 @@ internal sealed class ProbeWindow : Form
         // database. The window stays stopped on purpose: the user restarts it with the
         // existing start button, which reloads the committed generation.
         await StopBackend();
-        string guidance=outcome==PortableSwitchOutcome.Completed
+        string guidance=IsRemote
+            ?(outcome==PortableSwitchOutcome.Completed?"服务器已确认资料切换。请重新连接以查看恢复的资料。":"服务器尚未确认恢复结果。请重新连接并核对资料后再进行操作。")
+            :outcome==PortableSwitchOutcome.Completed
             ?"便携恢复已切换完成，已停止旧后台。请点击『启动应用后台』重新启动后台以载入恢复的资料；角色保持停止，平台需重新检查授权。"
             :"恢复结果未知：切换步骤可能已提交。已停止旧后台且不会重复提交，请点击『启动应用后台』重新启动后台后核对资料。";
         Log("portable_switch_completed",new{outcome=outcome.ToString(),state=component.State});
@@ -1148,7 +1197,7 @@ internal sealed class ProbeWindow : Form
         if(portableBusy || portableActive){PortableReply(id,NativeError("portable_busy","本次导入仍在进行，请等待当前步骤完成。"));return;}
         var expected=backend;
         portablePending=false;
-        if(exiting || !PortableUsable(expected) || component.State!="ready")
+        if(exiting || !ReadyForManagement)
         {PortableReply(id,DesktopPortable.Failure("cancelled","已放弃本次导入，未执行切换。"));return;}
         long epoch=controlEpoch;
         try
@@ -1184,6 +1233,7 @@ internal sealed class ProbeWindow : Form
     }
     async Task StartBackend()
     {
+        if(IsRemote){await ConnectRemote();return;}
         long requested=controlEpoch;
         await control.WaitAsync();
         try
@@ -1212,6 +1262,7 @@ internal sealed class ProbeWindow : Form
     }
     async Task StopBackend()
     {
+        if(IsRemote){DisconnectRemote();return;}
         controlEpoch++;
         component.CancelPendingStart();
         await control.WaitAsync();
@@ -1220,6 +1271,11 @@ internal sealed class ProbeWindow : Form
     }
     void PublishService()
     {
+        if(IsRemote)
+        {
+            if(!exiting) Post(new {type="service",remote=true,ready=remoteState=="ready",state=remoteState,detail=remoteDetail,component="ssh",members=Array.Empty<object>(),management=true,windowsUser="Linux 管理账号"});
+            return;
+        }
         if (!exiting) Post(new {type="service",ready=component.State=="ready",state=component.State,detail=component.Detail,component=component.Id,members=component.Snapshot,management=Program.ManagedInstall,windowsUser=System.Security.Principal.WindowsIdentity.GetCurrent().Name});
     }
     async Task CheckService()
@@ -1227,6 +1283,7 @@ internal sealed class ProbeWindow : Form
         // A portable transfer owns the pipe until it finishes. The heartbeat must not
         // take the control slot during the switch, or a slow backend would be reported
         // as lost and the page would be told to retry a replacement it must not repeat.
+        if (IsRemote){PublishService();return;}
         if (checking || exiting || portableActive || !control.Wait(0)) return;
         checking=true;
         try { await component.CheckAsync(); PublishService(); }
@@ -2021,6 +2078,13 @@ internal sealed class ProbeWindow : Form
     {
         if (exiting) return;
         exiting=true; poll.Stop(); lifetime.Cancel();
+        if(IsRemote)
+        {
+            DisconnectRemote();
+            shutdownComplete=true;
+            Close();
+            return;
+        }
         RestoreWindow();
         view.Visible=false;fallback.Visible=false;recoveryStatus.Visible=false;
         shutdownText.Text="正在停止任务、保存资料并退出……\n请稍候，数据库仍在关闭时不会自动强制结束。";
@@ -2071,7 +2135,7 @@ internal sealed class ProbeWindow : Form
     }
     protected override void Dispose(bool disposing)
     {
-        if(disposing){exiting=true;lifetime.Cancel();poll.Stop();component.Dispose();tray.Visible=false;tray.Dispose();view.Dispose();poll.Dispose();}
+        if(disposing){exiting=true;lifetime.Cancel();poll.Stop();remote?.Dispose();component.Dispose();tray.Visible=false;tray.Dispose();view.Dispose();poll.Dispose();}
         base.Dispose(disposing);
     }
 }

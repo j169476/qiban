@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from bili_assistant import __version__  # noqa: E402
 from companion_codex import __version__ as codex_version  # noqa: E402
 from companion_core import __version__ as core_version  # noqa: E402
+from qiban.linux_bridge import __version__ as linux_version  # noqa: E402
 
 
 def inspect(project, installed=None):
@@ -31,6 +32,7 @@ def inspect(project, installed=None):
         "$(Version)", versions["desktop"])
     file_version = desktop.findtext("./PropertyGroup/FileVersion")
     mismatches = []
+    versions["linux"] = linux_version
     package_version = versions["package"]
     if file_version != package_version + ".0" * (4 - len(package_version.split("."))):
         mismatches.append("desktop FileVersion")

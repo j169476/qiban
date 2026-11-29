@@ -11,10 +11,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 BRIDGES = ROOT / "platforms/linux/bridges"
-DEPENDENCIES = (
-    "python3 (>= 3.12), python3 (<< 3.13), python3-gi, gir1.2-atspi-2.0, "
-    "gir1.2-gtk-3.0, gir1.2-webkit2-4.1, xdotool, x11-utils, libx11-6, libpq5"
-)
+DEPENDENCIES = "python3 (>= 3.12), python3 (<< 3.13), openssh-client, libpq5"
+OPTIONAL = ("python3-gi, gir1.2-atspi-2.0, gir1.2-gtk-3.0, gir1.2-webkit2-4.1, "
+            "xvfb, xauth, openbox, xdotool, x11-utils, at-spi2-core, python3-pyzbar, gnome-keyring")
 
 
 def put(path, text, mode=0o644):
@@ -45,30 +44,45 @@ def stage(tree, wheels, version):
         shutil.rmtree(generated_bin)
     sources = ROOT / "src"
     patterns = (
-        "qiban/__init__.py", "qiban/linux_bridge/*.py", "companion_core/*.py",
-        "companion_core/*.json", "companion_core/sql/*.sql", "bili_assistant/*.py",
-        "bili_assistant/defaults/*.yaml",
+        "qiban/__init__.py", "qiban/linux_bridge/*.py", "qiban/remote_host*.py",
+        "qiban/archived_account_settings.py", "qiban/desktop_*.py", "companion_core/*.py",
+        "companion_core/*.json", "companion_core/sql/*.sql", "companion_core/history_model/LICENSE.txt",
+        "companion_core/history_model/tokenizer.json", "companion_core/history_model/model_quantized.onnx",
+        "bili_assistant/*.py",
+        "bili_assistant/defaults/*.yaml", "companion_codex/*.py", "companion_service/__init__.py",
+        "companion_service/local_adapter.py", "companion_service/task_runner.py", "companion_service/recovery.py",
+        "companion_qq/__init__.py", "companion_qq/native_process.py", "companion_qq/config.py",
+        "companion_qq/file_replies.py", "companion_qq/voice_settings.py",
     )
     for pattern in patterns:
         files = sorted(sources.glob(pattern))
         if not files:
             raise ValueError(f"No sources match {pattern}")
         for file in files:
+            if file.name.startswith(("desktop_wechat", "desktop_qq")):
+                continue  # OS-specific clients are provided by linux_bridge.
             relative = file.relative_to(sources)
             copy(sources, relative, lib / "app" / relative)
-    put(lib / "main.py",
-        "import sys\nfrom pathlib import Path\n"
-        "root = Path(__file__).resolve().parent\n"
-        "sys.path[:0] = [str(root / 'app'), str(root / 'vendor')]\n"
-        "from qiban.linux_bridge.__main__ import main\nraise SystemExit(main())\n")
-    put(tree / "usr/bin/qiban-bridges",
-        '#!/bin/sh\nexec /usr/bin/python3 -IB /usr/lib/qiban/main.py "$@"\n', 0o755)
+    for command, launcher, module in (("qiban-bridges", "main.py", "qiban.linux_bridge.__main__"),
+                                      ("qiban-management", "management.py", "qiban.remote_host"),
+                                      ("qiban-clients", "clients.py", "qiban.linux_bridge.managed_clients"),
+                                      ("qiban-connect", "connect.py", "qiban.linux_bridge.control_window")):
+        put(lib / launcher, "import sys\nfrom pathlib import Path\n"
+            "root = Path(__file__).resolve().parent\n"
+            "sys.path[:0] = [str(root / 'app'), str(root / 'vendor')]\n"
+            f"from {module} import main\nraise SystemExit(main())\n")
+        put(tree / "usr/bin" / command,
+            f'#!/bin/sh\nexec /usr/bin/python3 -IB /usr/lib/qiban/{launcher} "$@"\n', 0o755)
     unit = (BRIDGES / "qiban-bridges.service").read_text(encoding="utf-8")
     old_entry = "ExecStart=%h/.local/bin/qiban-bridges watch"
     if unit.count(old_entry) != 1:
         raise ValueError("Unexpected source service entry point")
     put(tree / "usr/lib/systemd/user/qiban-bridges.service",
         unit.replace(old_entry, "ExecStart=/usr/bin/qiban-bridges watch"))
+    copy(BRIDGES, "qiban-management.service", tree / "usr/lib/systemd/user/qiban-management.service")
+    copy(BRIDGES, "qiban-connect.desktop", tree / "usr/share/applications/qiban-connect.desktop")
+    for filename in ("qiban-client-display.service", "qiban-client@.service"):
+        copy(BRIDGES, filename, tree / "usr/lib/systemd/user" / filename)
     docs = tree / "usr/share/doc/qiban"
     copy(ROOT, "LICENSE", docs / "copyright")
     copy(ROOT, "THIRD_PARTY_NOTICES.md", docs / "THIRD_PARTY_NOTICES.md")
@@ -81,9 +95,9 @@ def stage(tree, wheels, version):
         f"Package: qiban\nVersion: {version}\nSection: net\nPriority: optional\n"
         "Architecture: amd64\nMaintainer: Qiban maintainers <noreply@users.noreply.github.com>\n"
         f"Installed-Size: {size}\nDepends: {DEPENDENCIES}\n"
-        "Recommends: postgresql-16, gnome-keyring\nHomepage: https://github.com/j169476/qiban\n"
-        "Description: Qiban platform bridges for Ubuntu 24.04\n"
-        " User-session text transports for QQ, WeChat and Bilibili with a PostgreSQL delivery ledger.\n")
+        f"Recommends: postgresql-16, dbus-user-session\nSuggests: {OPTIONAL}\nHomepage: https://github.com/j169476/qiban\n"
+        "Description: Qiban role service, SSH management and platform bridges for Ubuntu 24.04\n"
+        " Shared conversation runtime and user-session transports backed by PostgreSQL.\n")
     put(tree / "DEBIAN/md5sums", "".join(
         f"{hashlib.md5(p.read_bytes(), usedforsecurity=False).hexdigest()}  {p.relative_to(tree)}\n" for p in files))
 

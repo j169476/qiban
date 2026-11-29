@@ -34,6 +34,7 @@ companion-service-data/
 /docs/*
 !/docs/DEVELOPMENT.md
 !/docs/GETTING_STARTED.md
+!/docs/LINUX_INSTALL.md
 !/docs/RELEASE_NOTES.md
 !/docs/微信支持范围.md
 !/docs/桌面声明.md

@@ -1,0 +1,20 @@
+[Unit]
+Description=Qiban managed Linux client (%i)
+BindsTo=qiban-client-display.service
+After=qiban-client-display.service
+StartLimitIntervalSec=120
+StartLimitBurst=3
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/qiban-clients run %i
+Restart=on-failure
+RestartSec=8
+RestartPreventExitStatus=78
+# Let the official client shut down its own helpers before the final cgroup kill.
+KillMode=mixed
+TimeoutStopSec=15
+UMask=0077
+
+[Install]
+WantedBy=default.target

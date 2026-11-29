@@ -113,7 +113,7 @@
  el('qq-selection').onchange=render;
  el('qq-login-method').onchange=()=>{el('qq-login-password').value='';render();};
  window.addEventListener('qiban-management-state',({detail})=>{
-  const next=detail.ready&&!detail.locked,session=next?detail.roomSession:null;
+  const next=detail.ready&&!detail.locked&&!window.QibanRemote?.active,session=next?detail.roomSession:null;
   const switched=allowed&&next&&managementSession!==session;
   const changed=allowed!==next||switched;allowed=next;managementSession=session;
   el('qq-panel').hidden=el('management-panel').hidden;

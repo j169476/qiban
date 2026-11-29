@@ -183,9 +183,13 @@ def unpack(blob, backup_key):
 
 
 def restore(store, blob, backup_key, *, expected, finalize=None):
+    return restore_snapshot(store, unpack(blob, backup_key), expected=expected, finalize=finalize)
+
+
+def restore_snapshot(store, snapshot, *, expected, finalize=None):
+    """Commit an authenticated snapshot already encrypted for this store."""
     from . import asset_transfer
 
-    snapshot = unpack(blob, backup_key)
     saved_tables = set(snapshot.get("tables", {}))
     # Pre-Bilibili desktop backups contain all common tables but no video usage.
     extend_videos = store.profile.extra_tables == {"videos"} and saved_tables == set(TABLES) and bool(store.state("desktop-owner"))

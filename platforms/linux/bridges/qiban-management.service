@@ -1,0 +1,15 @@
+[Unit]
+Description=Qiban role runtime and management gateway
+After=postgresql.service
+Conflicts=qiban-bridges.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/qiban-management serve
+EnvironmentFile=-%h/.config/qiban/management.env
+Restart=on-failure
+RestartSec=10
+UMask=0077
+
+[Install]
+WantedBy=default.target

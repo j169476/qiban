@@ -3,6 +3,7 @@ import hashlib
 import secrets
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from functools import cached_property
 
 from filelock import Timeout
 
@@ -10,6 +11,8 @@ from companion_core import events
 from companion_core.contracts import ActionResult, ActorRef, Capability, Event, stable_key
 from companion_core.errors import AssistantError
 from companion_core.reply_authorization import ReplyAuthorizations, ReplyScope, ReplyTarget
+from companion_core.reply_exclusion import ReplyExclusions, accepts
+from companion_core.reply_policy import Participation
 from companion_core.schema import obj
 
 
@@ -51,8 +54,8 @@ def route_key(platform, account):
     return stable_key("linux-desktop-routes", platform, account)
 
 
-def routes(store, platform, account):
-    return [Route(**v) for v in store.state(route_key(platform, account), {}).values()]
+def routes(store, platform, account, db=None):
+    return [Route(**v) for v in store.state(route_key(platform, account), {}, db=db).values()]
 
 
 def timeline(route, messages):
@@ -77,7 +80,7 @@ def bind(store, ui, platform, account, target, title, witness, *, self_chat=Fals
         raise AssistantError("invalid_binding", "设备自聊只用于客户端内置传输会话")
     if platform == "wechat" and not self_chat and not incoming_prefix.strip():
         raise AssistantError("sender_unavailable", "此微信客户端未提供发信方向，请为双方约定来信前缀")
-    messages = ui.snapshot(route).messages
+    messages = getattr(ui, "open_route", ui.snapshot)(route).messages
     chain, suffix = timeline(route, messages)
     if admit_witness:
         message = next(m for m in messages if digest(m.text) == route.witness)
@@ -94,12 +97,15 @@ def bind(store, ui, platform, account, target, title, witness, *, self_chat=Fals
         record = auth.record(scope, db=db)
         if record["enabled"]:
             record = auth.update(scope, enabled=False, expected_version=record["version"], actor="linux-operator", db=db)
-        grant = auth.update(scope, enabled=True, expected_version=record["version"], actor="linux-operator", db=db)
+        auth.update(scope, enabled=True, expected_version=record["version"], actor="linux-operator", db=db)
+        version = auth.version(scope, db=db)
         listing[target] = asdict(route)
         store.set_state(key, listing, db)
-        store.set_state("linux-desktop-start:" + route.binding, [len(suffix), chain[-1]], db)
+        store.set_state("linux-desktop-start:" + route.binding, [len(suffix), chain[-1], version], db)
         if admit_witness:
-            event = incoming_event(route, route.witness_id, witness, datetime.now(timezone.utc).isoformat(), grant["version"])
+            if not version:
+                raise AssistantError("reply_not_authorized", "该会话当前未获准收件。")
+            event = incoming_event(route, route.witness_id, witness, datetime.now(timezone.utc).isoformat(), version)
             if not db.execute("SELECT 1 FROM core_events WHERE id=?", (event.id,)).fetchone():
                 events.ingest(store, event)
     return scope.id
@@ -112,11 +118,35 @@ def incoming_event(route, row, text, occurred, version):
                            "time_basis":"first_observed", "id_basis":"paired_ui_history"})
 
 
+def desktop_ui(store):
+    from .desktop_worker import ManagedDesktop
+    return ManagedDesktop(store.runtime / "desktop-ui.lock")
+
+
 class DesktopPort:
-    def __init__(self, store, ui, platform, account):
-        self.store, self.ui = store, ui
+    def __init__(self, store, ui, platform, account, *, ui_factory=desktop_ui, client_control=None):
+        self.store, self.ui_factory = store, ui_factory
+        self.client_control = client_control
+        if ui is not None:
+            self.ui = ui
         self.platform, self.account = platform, account
         self.auth = ReplyAuthorizations(store)
+        self.core = None
+        self.participation = None
+
+    @cached_property
+    def ui(self):
+        # Paired routes survive a restart even on hosts where no GUI is running.
+        # Loading a connector or inspecting its status never opens the display.
+        return self.ui_factory(self.store)
+
+    def bind_runtime(self, core):
+        self.core = core
+        self.participation = Participation(self.store, clock=core.clock)
+
+    def validate_start(self):
+        if self.client_control is not None:
+            self.client_control(self.platform, True)
 
     def capabilities(self):
         return [Capability("message.reply", "回复已配对私聊中的这条来信",
@@ -136,6 +166,8 @@ class DesktopPort:
         if not route or event.actor != ActorRef(self.platform, route.target, self.account):
             raise AssistantError("connector_scope", "配对已改变或发信人不符")
         self.auth.check(route.scope, event.metadata.get("reply_authorization"))
+        if not accepts(self.store, route.scope, datetime.fromisoformat(event.occurred_at).timestamp()):
+            raise AssistantError("reply_not_authorized", "该私聊已排除，或来信早于本次重新授权。")
         return route
 
     def validate_event(self, event):
@@ -166,10 +198,16 @@ class DesktopPort:
         return pending
 
     def _capture(self, route, cursor, version):
-        chain, messages = timeline(route, self.ui.snapshot(route).messages)
+        chain, messages = timeline(route, self._active_history(route).messages)
         start = cursor.get(route.binding) or self.store.state("linux-desktop-start:" + route.binding)
         if not start or not 0 <= start[0] < len(chain) or chain[start[0]] != start[1]:
             raise AssistantError("bridge_history_changed", "可见历史发生变化，请在原会话重新配对")
+        position = [len(messages), chain[-1], version]
+        # The official desktop exposes no trustworthy reception time. Never
+        # date the backlog accumulated during a revoked permit as a fresh arrival.
+        if (len(start) > 2 and start[2] != version or
+                len(start) == 2 and ReplyExclusions(self.store).record(route.scope)["version"] is not None):
+            return [], position
         pending = self._settle(route, chain, messages)
         if isinstance(pending, dict) and self.platform == "wechat":
             raise AssistantError("delivery_pending", "上一条提交的本机回显尚未核实")
@@ -186,8 +224,16 @@ class DesktopPort:
             if not occurred:
                 occurred = datetime.now(timezone.utc).isoformat()
                 self.store.set_state(key, occurred)
-            incoming.append(incoming_event(route, row, msg.text, occurred, version))
-        return incoming, [len(messages), chain[-1]]
+            if accepts(self.store, route.scope, datetime.fromisoformat(occurred).timestamp()):
+                incoming.append(incoming_event(route, row, msg.text, occurred, version))
+        return incoming, position
+
+    def _active_history(self, route):
+        # A pending submission can only be reconciled on the current, verified
+        # screen. Never navigate in an attempt to resolve a missing receipt.
+        if self.store.state(route.pending):
+            return self.ui.snapshot(route)
+        return getattr(self.ui, "open_route", self.ui.snapshot)(route)
 
     async def receive(self, cursor):
         result, updated = [], dict(cursor)
@@ -216,6 +262,8 @@ class DesktopPort:
         if capability != "message.reply":
             return ActionResult("cancelled", error="unknown_capability")
         attempted = False
+        reservation = None
+        outcome = "cancelled"
         try:
             event = Event.from_dict(arguments["_event"])
             text = arguments["text"]
@@ -226,14 +274,33 @@ class DesktopPort:
             route = self._route(event)
             guard()
             with self.ui.writer():
-                chain, messages = timeline(route, self.ui.snapshot(route).messages)
+                # The durable input, original recipient and live permit have all
+                # been checked. Recheck after acquiring the shared desktop lock
+                # before returning from the last-polled chat to this event.
+                guard()
+                route = self._route(event)
+                chain, messages = timeline(route, self._active_history(route).messages)
                 witness = event.native_id == route.witness_id and digest(event.text) == route.witness
                 if (not witness and event.native_id not in chain) or isinstance(self._settle(route, chain, messages), dict):
                     return ActionResult("cancelled", error="bridge_history_unconfirmed")
                 def submit(click):
-                    nonlocal attempted
+                    nonlocal attempted, reservation
                     with self.auth.submission(route.scope, event.metadata["reply_authorization"]):
                         guard()
+                        if self.participation:
+                            generation = self.core.guard()["generation"]
+                            ticket = self.participation.admit(route.scope, event.id, "private", generation,
+                                                              message_time=datetime.fromisoformat(event.occurred_at).timestamp())
+                            if ticket is None:
+                                raise AssistantError("reply_quota_exhausted", "该私聊当前无法使用回复额度。")
+                            key = stable_key("dispatch", event.platform, event.account, event.id, capability)
+                            with self.store.db() as db:
+                                row = db.execute("SELECT id FROM core_actions WHERE dedupe=? AND generation=? "
+                                                 "AND status='dispatching'", (key, generation)).fetchone()
+                            if not row:
+                                raise AssistantError("context_changed", "此消息的派送记录已改变。")
+                            self.participation.reserve(ticket, generation, row[0])
+                            reservation = row[0]
                         self.store.set_state(route.pending, {"after":len(messages), "anchor":chain[-1], "text":digest(text)})
                         attempted = True
                         click()
@@ -242,8 +309,12 @@ class DesktopPort:
                 chain, observed = timeline(route, self.ui.snapshot(route).messages)
                 receipt = self._settle(route, chain, observed)
                 if isinstance(receipt, str):
+                    outcome = "succeeded"
                     return ActionResult("succeeded", {"local_row":receipt, "confirmation":"client_history"})
                 return ActionResult("uncertain", error="no_client_echo")
         except Exception as exc:
             reason = exc.code if isinstance(exc, AssistantError) else type(exc).__name__
             return ActionResult("uncertain" if attempted else "cancelled", error=reason)
+        finally:
+            if reservation is not None:
+                self.participation.settle(reservation, "uncertain" if attempted and outcome != "succeeded" else outcome)

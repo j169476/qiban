@@ -6,11 +6,13 @@
 
 ## 运行形态
 
-| 组件 | 1.2.0 提供的入口 |
+首次在服务器部署，可按[Ubuntu 24.04 从源码安装与使用](docs/LINUX_INSTALL.md)构建软件包、初始化角色资料、配置 Windows 远程工作台，并用自有会话核对平台收发。
+
+| 组件 | 1.3.0 提供的入口 |
 | --- | --- |
 | Windows 个人版 | WebView2 桌面、会客室、QQ、哔哩哔哩、上下文工作台与本机 PostgreSQL。支持管理记忆、视频学习记录与备份。[安装与首次使用](docs/GETTING_STARTED.md) |
-| Ubuntu 平台桥接 | Ubuntu 24.04 amd64 软件包。QQ 与个人微信在已登录的 X11 桌面收发配对会话的文本。哔哩哔哩私信及评论回复复用 Windows 的连接器。桥接器可独立收件，操作者可从原事件回复。[安装与配置](platforms/linux/bridges/README.md) |
-| Linux 后台与 Windows 远程控制台 | 可在独立 Ubuntu 环境验证文档索引、角色调度与 PostgreSQL 的恢复行为。Windows 控制台经 SSH 读取运行状态，断开管理连接后，后台继续处理已入队的任务。[Ubuntu 后台](platforms/linux/README.md) · [远程控制台](platforms/windows-remote/README.md) |
+| Ubuntu 平台桥接 | Ubuntu 24.04 amd64 软件包。官方 QQ 和个人微信通过用户级服务运行，在私有虚拟显示中收发已配对会话的文本。哔哩哔哩通过共享连接器处理私信和评论回复。关闭管理终端后，Linux 仍持有平台进程与动作账本。[安装与配置](platforms/linux/bridges/README.md) |
+| Linux 后台与 Windows 远程控制台 | Windows 工作台可经 SSH 操作 Linux 用户的资料和任务。运行状态与投递记录归 Linux 服务持有，断开管理连接后后台继续运行。独立状态窗口仍支持只读账号。[Ubuntu 后台](platforms/linux/README.md) · [远程控制台](platforms/windows-remote/README.md) |
 
 ## 对话记忆与人物档案
 
