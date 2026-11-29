@@ -16,7 +16,7 @@ pg_isready
 
 预期看到 `Ubuntu 24.04`、`amd64` 和 `accepting connections`。启用 lingering 后，最后一个 SSH 会话退出时，运行账号的 systemd 用户服务仍能继续工作。
 
-下列命令查询已有角色和库。新建时使用 UTF-8、以运行用户为所有者。若发现同名库已经存在，请先确认归属及其配套资料目录；要做空库试装，应为旧资料安排单独的备份或使用独立的运行账号。[PostgreSQL 16 建库参数](https://www.postgresql.org/docs/16/app-createdb.html)
+下列命令查询已有角色和库。新建时使用 UTF-8、以运行用户为所有者。**若已有 `qiban_bridges` 且要保留旧资料，请先看文末「已有数据库时如何从零试装」**，为新实例选独立库名和资料目录。[PostgreSQL 16 建库参数](https://www.postgresql.org/docs/16/app-createdb.html)
 
 ```bash
 (
@@ -71,7 +71,7 @@ dpkg -V qiban
 
 ```bash
 whoami
-psql -X -d qiban_bridges -c 'SELECT current_user, current_database()'
+psql -X -d "${PGDATABASE:-qiban_bridges}" -c 'SELECT current_user, current_database()'
 /usr/bin/qiban-bridges init
 systemctl --user daemon-reload
 systemctl --user enable --now qiban-management.service
@@ -178,3 +178,28 @@ qiban-connect --terminal --once
 | `systemctl --user` 报无法连接总线 | 用 aiya 直接登录 SSH，核对 `id -un`、`echo "$XDG_RUNTIME_DIR"` 和 `loginctl show-user aiya -p Linger` |
 | 远程连接失败 | 在服务器本机先跑 `qiban-connect --terminal --once` 与 `qiban-management access status`，再核对 Windows 登录的确是 aiya、SSH 端口及主机密钥 |
 | 升级或卸载 | 先在「设置与备份」导出并核对资料。更新时安装新 DEB，运行 `systemctl --user daemon-reload` 并重启管理服务；卸载程序用 `sudo apt remove qiban`。数据库、资料目录和系统密钥环由运行用户另行保管 |
+
+## 已有数据库时如何从零试装
+
+同一个 Linux 账号可以保管多套库和密钥，管理服务与官方客户端同一时间运行其中一套。以下步骤适用于已停掉旧后台、准备保留旧资料的机器。旧实例已封存且默认数据库名可用时，直接按正文第 1–8 节操作即可。
+
+管理员完成第 1 节系统准备并确认 PostgreSQL 角色 `aiya` 存在后，单独建一座空库。如果这个试装库名也已存在，先核对其用途，再选新的库名。接着按第 2 节构建和安装。
+
+```bash
+sudo -u postgres createdb --owner=aiya --template=template0 --encoding=UTF8 --locale=C.UTF-8 qiban_trial_130
+```
+
+第 3 节初始化前，以 **aiya** 执行下面一段。它为命令行和 systemd 服务设置同一对资料位置，避免命令行初始化新库后，常驻服务仍去打开旧库。下面两个配置文件专供本次试装使用。
+
+```bash
+install -d -m 700 ~/.config/qiban ~/.local/state/qiban-trial-130 ~/.config/systemd/user/qiban-management.service.d
+printf 'PGDATABASE=qiban_trial_130\nXDG_STATE_HOME=%s/.local/state/qiban-trial-130\n' "$HOME" > ~/.config/qiban/trial-130.env
+chmod 600 ~/.config/qiban/trial-130.env
+printf '[Service]\nEnvironmentFile=%%h/.config/qiban/trial-130.env\n' > ~/.config/systemd/user/qiban-management.service.d/30-trial.conf
+set -a
+. ~/.config/qiban/trial-130.env
+set +a
+psql -X -d "$PGDATABASE" -c 'SELECT current_user, current_database()'
+```
+
+看到 `aiya | qiban_trial_130` 再继续第 3 节的 `qiban-bridges init`。新密钥会写入 `~/.local/state/qiban-trial-130/qiban/bridges/`。此后新开 SSH 终端手动运行桥接命令时，再执行一次上面的 `set -a`、加载文件、`set +a` 三行。工作台通过管理服务连接，沿用服务端配置。需要切回旧资料时，先停新平台和管理服务，移走专用的 `30-trial.conf`，运行 `systemctl --user daemon-reload`，在新 SSH 会话中按原库与密钥的配对关系启动。
