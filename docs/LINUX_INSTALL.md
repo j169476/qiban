@@ -43,6 +43,8 @@ pg_isready
 (
   set -eu
   dir=$(mktemp -d)
+  trap 'rm -f -- "$dir/qiban_1.3.0_amd64.deb" "$dir/SHA256SUMS.txt"; rmdir -- "$dir"' EXIT
+  chmod 755 "$dir"
   cd "$dir"
   base=https://github.com/j169476/qiban/releases/download/v1.3.0-linux-trial.1
   curl -fL --retry 2 -O "$base/qiban_1.3.0_amd64.deb"
@@ -114,6 +116,31 @@ qiban-management access status
 4. 只希望本机管理时，运行 `qiban-management access disable-ssh`。它会关闭栖伴的远程管理连接，系统 SSH 终端和已启动的平台继续运行。
 
 Linux 自身可用 `qiban-connect --terminal`。已有图形会话时安装 `python3-gi gir1.2-gtk-3.0`，运行 `qiban-connect --gui --once` 可用一次性连接窗口。[远程工作台及 SSH 配置文件格式](../platforms/windows-remote/README.md)
+
+**首次配置 Windows 管理公钥。** 在 Windows PowerShell 新建专用密钥，将 `.pub` 的整行复制到 Linux。保留私钥在 Windows 上。使用带口令的私钥时，先启动 Windows OpenSSH Authentication Agent 服务，再运行 `ssh-add "$HOME\.ssh\qiban_management_ed25519"` 解锁。
+
+```powershell
+ssh-keygen -t ed25519 -f "$HOME\.ssh\qiban_management_ed25519" -C qiban-management
+Get-Content -Raw "$HOME\.ssh\qiban_management_ed25519.pub" | Set-Clipboard
+```
+
+在运行账号本人的 Linux 终端执行下段 Bash 并粘贴公钥。它给此密钥授权访问栖伴管理网关。原有的系统管理密钥可继续用于普通 SSH 终端。
+
+```bash
+(
+  set -eu
+  umask 077
+  mkdir -p "$HOME/.ssh"
+  read -rp 'Paste the Windows Ed25519 public key: ' pub
+  case "$pub" in 'ssh-ed25519 '*) ;; *) echo 'Expected an Ed25519 public key'; exit 1;; esac
+  printf '%s\n' "$pub" | ssh-keygen -lf - >/dev/null
+  entry="restrict,command=\"/usr/bin/qiban-management gateway\" $pub"
+  touch "$HOME/.ssh/authorized_keys"
+  grep -qxF -- "$entry" "$HOME/.ssh/authorized_keys" || printf '\n%s\n' "$entry" >> "$HOME/.ssh/authorized_keys"
+)
+```
+
+在 Windows 的连接窗口选择上述私钥和核对过的 `known_hosts`。服务器非默认端口时，录入主机密钥的普通 SSH 命令也要传入相同的 `-p PORT`。
 
 ## 5. 选择模型接入方式
 
@@ -198,6 +225,7 @@ qiban-connect --terminal --once
 | 情况 | 操作 |
 | --- | --- |
 | 看后台错误 | `journalctl --user -u qiban-management.service -n 80 --no-pager` |
+| DEB 已下载，但 apt 一直等待 | 先按第 2–4 节安装后台并连接 Windows。图形依赖可在第 6 节另装。若 Ubuntu 默认源超时，由管理员选用可达的 Ubuntu 镜像，保留归档签名校验，运行 `sudo apt update` 后重试。 |
 | 看官方客户端状态 | `qiban-clients status qq` 或 `qiban-clients status wechat`，必要时查看 `journalctl --user -u qiban-client@qq.service -n 60` |
 | 只停一个平台 | `qiban-connect --stop qq`；若仅打开了扫码窗口、还未启用平台，使用 `qiban-clients stop qq`。最后一个托管客户端停止后，私有显示自动回收 |
 | 暂停整套服务 | 先停止已开的平台，再运行 `systemctl --user stop qiban-management.service`；恢复用 `systemctl --user start qiban-management.service` |
