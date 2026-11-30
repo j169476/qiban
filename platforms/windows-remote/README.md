@@ -10,13 +10,13 @@ Windows 需要 WebView2 和 Windows OpenSSH 客户端。服务器需要包含 `q
 2. 在 Windows 选择主机、端口、Linux 用户、SSH 私钥文件，以及通过服务器控制台核对过的 `known_hosts` 文件。已有连接文件可直接载入。对于带口令的密钥，可先在 Windows OpenSSH 身份代理中解锁。连接配置只记录路径。
 3. 连接后打开日常使用的工作台页面。配置、资料和任务操作通过 SSH 交给该 Linux 用户的管理服务；断开后可以重新连接查看最新结果。网络中断时，已提交操作可能仍在服务器完成，重连后先查看记录。
 
-已有工作台构建可以用 `Qiban.exe --remote` 打开连接窗口，或用 `Qiban.exe --remote-profile "<连接文件>"` 直接连接。开发者可以从仓库根运行 `.\platforms\windows-remote\start.cmd`，首次运行用 [Windows 桌面构建工具](../../docs/DEVELOPMENT.md) 编译相同宿主。用 JSON 文件时指定下面五个字段，两个文件路径可相对于 JSON 所在目录。
+已有工作台构建可以用 `Qiban.exe --remote` 打开连接窗口，或用 `Qiban.exe --remote-profile "endpoint.json"` 直接连接。开发者可以从仓库根运行 `.\platforms\windows-remote\start.cmd`，首次运行用 [Windows 桌面构建工具](../../docs/DEVELOPMENT.md) 编译相同宿主。用 JSON 文件时指定下面五个字段，两个文件路径可相对于 JSON 所在目录。
 
 ```json
 {
   "host": "qiban.example.org",
   "port": 22,
-  "user": "aiya",
+  "user": "role",
   "identity_file": "qiban_ed25519",
   "known_hosts": "known_hosts"
 }
@@ -58,7 +58,7 @@ python -B platforms/linux/server/lab.py up
 .\platforms\windows-remote\start.cmd --profile ".dev\linux-status\qiban-linux-core-review\endpoint.json"
 ```
 
-连接文件的字段为 `host`、数字 `port`、`user`（固定为 `qiban-status`）、`identity_file` 和 `known_hosts`。文件路径可以是 Windows 本机绝对路径，也可以相对于连接文件所在目录。客户端通过系统 OpenSSH 校验完整的主机公钥，使用非默认端口时主机记录采用 `[主机]:端口` 格式。测试环境将每台机器自己的配置、SSH 文件和验收记录保存在仓库根目录的 `.dev\` 中。
+连接文件的字段为 `host`、数字 `port`、`user`（固定为 `qiban-status`）、`identity_file` 和 `known_hosts`。文件路径可以是 Windows 本机绝对路径，也可以相对于连接文件所在目录。客户端通过系统 OpenSSH 校验完整的主机公钥，使用非默认端口时主机记录采用 `[host]:port` 格式。测试环境将每台机器自己的配置、SSH 文件和验收记录保存在仓库根目录的 `.dev\` 中。
 
 连接成功后，窗口显示服务端采样时间和运行实例。手动断开会保留最后一次采样并标记为离线。临时网络故障会触发自动重连。主机公钥或客户端身份验证失败时，窗口显示错误并等待处理。
 

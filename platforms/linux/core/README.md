@@ -43,7 +43,7 @@ python -B $core --name qiban-linux-core-review inspect $sample.message
 
 ```powershell
 python -B $core --name qiban-linux-core-review grant synthetic-room
-$msg = python -B $core --name qiban-linux-core-review send trace synthetic-room --sender synthetic-peer --text '大家到了吗？' | ConvertFrom-Json
+$msg = python -B $core --name qiban-linux-core-review send trace synthetic-room --sender synthetic-peer --text 'Is everyone here?' | ConvertFrom-Json
 python -B $core --name qiban-linux-core-review inspect $msg.message
 python -B $core --name qiban-linux-core-review revoke synthetic-room
 ```

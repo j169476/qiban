@@ -56,11 +56,11 @@ systemctl --user status qiban-management.service
 
 从源码运行时，以下示例假定使用 Ubuntu 24.04、PostgreSQL 16、Python 3.12 与 `python3-venv`。可选系统组件按上表准备。托管 QQ、微信时需安装 deb 随附的用户服务和启动程序。
 
-请数据库管理员为运行用户建立独立数据库。以 `aiya` 为例，在尚未创建该角色和库时执行以下两行。已有实例可用 PostgreSQL 标准的 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER` 和 `.pgpass` 选择连接。
+请数据库管理员为运行用户建立独立数据库。以 `role` 为例，在尚未创建该角色和库时执行以下两行。已有实例可用 PostgreSQL 标准的 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER` 和 `.pgpass` 选择连接。
 
 ```sh
-sudo -u postgres createuser --no-superuser --no-createdb --no-createrole aiya
-sudo -u postgres createdb --owner=aiya qiban_bridges
+sudo -u postgres createuser --no-superuser --no-createdb --no-createrole role
+sudo -u postgres createdb --owner=role --template=template0 --encoding=UTF8 --locale=C.UTF-8 qiban_bridges
 ```
 
 然后在运行用户的终端执行。依赖清单包含桥接器、共享记忆检索及文档解析所需的软件包，桌面辅助功能来自系统 Python。
@@ -83,8 +83,10 @@ ln -sfn "$HOME/.local/share/qiban/bridge-venv/bin/qiban-bridges" ~/.local/bin/qi
 从已核实的对端向要配对的私聊发一条独特的临时文本，并留在聊天历史中。运行 `pair` 后在终端提示处输入这条原话。若聊天已打开，桥接器直接核对当前标题和原话；若聊天在客户端现有会话列表里，桥接器可以选中唯一同名的会话，再核对标题和原话。每次新配对建立独立的会话授权，常规配对从当时的历史末尾开始接收。只有显式使用 `--admit-witness` 时，那一条已核实的原话也进入收件箱。配对其它私聊时须逐个核对真实对象；若是微信私聊，另加 `--incoming-prefix` 指定双方约定的前缀。
 
 ```sh
-qiban-bridges pair qq --account my-qq --target own-device --title 我的手机 --self-chat
-qiban-bridges pair wechat --account my-wechat --target file-transfer --title 'File Transfer' --self-chat
+read -rp 'Exact QQ conversation title: ' qq_title
+read -rp 'Exact WeChat conversation title: ' wechat_title
+qiban-bridges pair qq --account my-qq --target own-device --title "$qq_title" --self-chat
+qiban-bridges pair wechat --account my-wechat --target file-transfer --title "$wechat_title" --self-chat
 qiban-bridges login bilibili
 qiban-connect --start qq
 qiban-connect --start wechat
@@ -107,10 +109,10 @@ qiban-connect --stop qq
 
 ## 断开管理连接后继续运行
 
-要在无人登录或机器重启后继续运行，请由管理员为持有资料的账号启用 systemd lingering。下例中的 `aiya` 替换为实际账号。后两条以该运行账号执行。
+要在无人登录或机器重启后继续运行，请由管理员为持有资料的账号启用 systemd lingering。下例中的 `role` 替换为实际账号。后两条以该运行账号执行。
 
 ```sh
-sudo loginctl enable-linger aiya
+sudo loginctl enable-linger role
 systemctl --user enable --now qiban-management.service
 qiban-management access status
 ```

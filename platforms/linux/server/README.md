@@ -33,8 +33,9 @@ ssh-keygen -lf .dev/linux-status/qiban-linux-check/known_hosts
 
 ```powershell
 python -B $lab --name qiban-linux-check enqueue --delay 15
-# 关闭管理连接，等待到期后重连。把下面的参数换成 enqueue 输出的 ID。
-python -B $lab --name qiban-linux-check verify <任务ID>
+# Disconnect, wait for the scheduled time, then reconnect. Paste the ID from enqueue.
+$taskId = Read-Host 'Task ID'
+python -B $lab --name qiban-linux-check verify $taskId
 python -B $lab --name qiban-linux-check restart
 python -B $lab --name qiban-linux-check stop
 python -B $lab --name qiban-linux-check up --port 22442
