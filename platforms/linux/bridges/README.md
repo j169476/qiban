@@ -23,11 +23,11 @@ qiban-bridges --version
 
 以下示例面向 Ubuntu 24.04，假定当前目录是干净的仓库源码目录。先准备 PostgreSQL 16、Python 3.12、`python3-venv`、`python3-gi`、`gir1.2-atspi-2.0`、`gir1.2-gtk-3.0`、`gir1.2-webkit2-4.1`、`gnome-keyring`、`xdotool` 和 `x11-utils`。B 站凭据保存在该用户的 Secret Service 密钥环中。图形会话应已启用辅助功能，系统密钥环需要能解锁。
 
-请数据库管理员为运行用户建立独立数据库。以 `aiya` 为例，在尚未创建该角色和库时执行以下两行。已有实例可用 PostgreSQL 标准的 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER` 和 `.pgpass` 选择连接。
+请数据库管理员为运行用户建立独立数据库。以 `role` 为例，在尚未创建该角色和库时执行以下两行。已有实例可用 PostgreSQL 标准的 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER` 和 `.pgpass` 选择连接。
 
 ```sh
-sudo -u postgres createuser --no-superuser --no-createdb --no-createrole aiya
-sudo -u postgres createdb --owner=aiya qiban_bridges
+sudo -u postgres createuser --no-superuser --no-createdb --no-createrole role
+sudo -u postgres createdb --owner=role qiban_bridges
 ```
 
 然后在运行用户的终端执行。轻量依赖清单只安装三个桥所需的 Python 依赖，桌面辅助功能来自系统 Python。
@@ -50,8 +50,10 @@ ln -sfn "$HOME/.local/share/qiban/bridge-venv/bin/qiban-bridges" ~/.local/bin/qi
 在 Linux 客户端打开要配对的私聊，从已核实的对端发一条独特的临时文本，并留在当前聊天历史中。运行 `pair` 后在终端提示处输入这条原话。每次新配对建立独立的会话授权，常规配对从当时的历史末尾开始接收。只有显式使用 `--admit-witness` 时，那一条已核实的原话也进入收件箱。配对其它私聊时须逐个核对真实对象；若是微信私聊，另加 `--incoming-prefix` 指定双方约定的前缀。
 
 ```sh
-qiban-bridges pair qq --account my-qq --target own-device --title 我的手机 --self-chat
-qiban-bridges pair wechat --account my-wechat --target file-transfer --title 'File Transfer' --self-chat
+read -rp 'Exact QQ conversation title: ' qq_title
+read -rp 'Exact WeChat conversation title: ' wechat_title
+qiban-bridges pair qq --account my-qq --target own-device --title "$qq_title" --self-chat
+qiban-bridges pair wechat --account my-wechat --target file-transfer --title "$wechat_title" --self-chat
 qiban-bridges login bilibili --method sms
 qiban-bridges start qq
 qiban-bridges start wechat
