@@ -1,4 +1,4 @@
-# 从 GitHub 在 Ubuntu 24.04 上运行栖伴 1.3.0
+# 从 GitHub 在 Ubuntu 24.04 上运行栖伴 1.3.1
 
 本教程适用于 **Ubuntu 24.04、amd64、systemd 和 PostgreSQL 16**。可以从纯 SSH 终端完成安装。文中用 `role` 举例，表示以后持有角色、聊天资料和平台会话的 Linux 普通用户。若用户名不同，将命令中的 `role` 一起替换。可以用现有普通账号；全新服务器上管理员也可先运行 `sudo adduser role` 创建账号。管理员负责安装软件与建库，其余命令在运行账号本人的会话中执行。
 
@@ -37,59 +37,59 @@ pg_isready
 
 ## 2. 从 GitHub 下载并安装 DEB
 
-在管理员终端运行。这个地址固定到 1.3.0 Linux 试装版，校验清单与 DEB 来自同一版附件。
+在管理员终端运行。这个地址固定到 1.3.1 正式版，校验清单与 DEB 来自同一版附件。
 
 ```bash
 (
   set -eu
   dir=$(mktemp -d)
-  trap 'rm -f -- "$dir/qiban_1.3.0_amd64.deb" "$dir/SHA256SUMS.txt"; rmdir -- "$dir"' EXIT
+  trap 'rm -f -- "$dir/qiban_1.3.1_amd64.deb" "$dir/SHA256SUMS.txt"; rmdir -- "$dir"' EXIT
   chmod 755 "$dir"
   cd "$dir"
-  base=https://github.com/j169476/qiban/releases/download/v1.3.0-linux-trial.1
-  curl -fL --retry 2 -O "$base/qiban_1.3.0_amd64.deb"
+  base=https://github.com/j169476/qiban/releases/download/v1.3.1
+  curl -fL --retry 2 -O "$base/qiban_1.3.1_amd64.deb"
   curl -fL --retry 2 -O "$base/SHA256SUMS.txt"
-  sha256sum -c SHA256SUMS.txt
-  dpkg-deb -f ./qiban_1.3.0_amd64.deb Package Version Architecture
-  sudo apt install ./qiban_1.3.0_amd64.deb
+  sha256sum -c --ignore-missing SHA256SUMS.txt
+  dpkg-deb -f ./qiban_1.3.1_amd64.deb Package Version Architecture
+  sudo apt install ./qiban_1.3.1_amd64.deb
 )
 qiban-management --version
 qiban-bridges --version
 dpkg -V qiban
 ```
 
-校验输出应为 `qiban_1.3.0_amd64.deb: OK`；两条命令都应显示 1.3.0。安装后跳到第 3 节。
+校验输出应为 `qiban_1.3.1_amd64.deb: OK`；两条命令都应显示 1.3.1。安装后跳到第 3 节。
 
 ### 可选：从源码构建相同版本
 
 
-管理员先安装 `sudo apt install git python3.12-venv dpkg-dev`。通过 SSH **直接登录为运行账号**，使用一个新的源码目录。下面固定到 1.3.0 试装分支。Python 构建环境在该检出目录内；最终运行的是安装到系统中的软件包。
+管理员先安装 `sudo apt install git python3.12-venv dpkg-dev`。通过 SSH **直接登录为运行账号**，使用一个新的源码目录。下面固定到 1.3.1 发布标签。Python 构建环境在该检出目录内；最终运行的是安装到系统中的软件包。
 
 ```bash
 whoami
 mkdir -p ~/src
-git clone --single-branch --branch codex/linux-1.3.0-trial https://github.com/j169476/qiban.git ~/src/qiban-1.3.0
-cd ~/src/qiban-1.3.0
+git clone --single-branch --branch v1.3.1 https://github.com/j169476/qiban.git ~/src/qiban-1.3.1
+cd ~/src/qiban-1.3.1
 git rev-parse --short HEAD
 python3.12 -m venv .dev/deb-build-env
 .dev/deb-build-env/bin/python -m pip wheel -r platforms/linux/bridges/requirements.txt -w .dev/deb-wheels
 .dev/deb-build-env/bin/python platforms/linux/package/build_deb.py --wheels .dev/deb-wheels --output dist
-dpkg-deb -f dist/qiban_1.3.0_amd64.deb Package Version Architecture
-sha256sum dist/qiban_1.3.0_amd64.deb
+dpkg-deb -f dist/qiban_1.3.1_amd64.deb Package Version Architecture
+sha256sum dist/qiban_1.3.1_amd64.deb
 ```
 
-预期包信息为 `qiban`、`1.3.0`、`amd64`。首次构建需要从 Python 包源下载依赖。源码自行构建可能解析到不同的兼容依赖，记录本次生成文件的 SHA-256 即可。
+预期包信息为 `qiban`、`1.3.1`、`amd64`。首次构建需要从 Python 包源下载依赖。源码自行构建可能解析到不同的兼容依赖，记录本次生成文件的 SHA-256 即可。
 
 管理员安装上一步的产物。下面使用绝对路径，管理员和运行用户可以是不同账号。
 
 ```bash
-sudo apt install /home/role/src/qiban-1.3.0/dist/qiban_1.3.0_amd64.deb
+sudo apt install /home/role/src/qiban-1.3.1/dist/qiban_1.3.1_amd64.deb
 /usr/bin/qiban-management --version
 /usr/bin/qiban-bridges --version
 dpkg -V qiban
 ```
 
-两条版本命令都应显示 `1.3.0`，`dpkg -V qiban` 正常时没有输出。
+两条版本命令都应显示 `1.3.1`，`dpkg -V qiban` 正常时没有输出。
 
 ## 3. 初始化并验证后台
 
@@ -106,13 +106,13 @@ qiban-connect --terminal --once
 qiban-management access status
 ```
 
-验收点是 `active`、状态中的 `version` 为 `1.3.0`，本机连接身份为 `local-linux-peer-uid`。首次安装的 SSH 管理开关为关闭；平台尚未登录时，平台显示暂停或未就绪是预期状态。这样就跑通了数据库与管理服务，无须登录平台或花费模型额度。可断开 SSH、重新连接，再执行最后两条核对。
+验收点是 `active`、状态中的 `version` 为 `1.3.1`，本机连接身份为 `local-linux-peer-uid`。首次安装的 SSH 管理开关为关闭；平台尚未登录时，平台显示暂停或未就绪是预期状态。这样就跑通了数据库与管理服务，无须登录平台或花费模型额度。可断开 SSH、重新连接，再执行最后两条核对。
 
 ## 4. 从 Windows 使用同一套工作台
 
 1. 在服务器的 role 终端运行 `qiban-management access enable-ssh`。通过服务器控制台运行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 取得主机指纹。
 2. 准备能登录 **role** 的 Windows OpenSSH 私钥及对应的 `known_hosts` 文件。若尚无主机记录，首次用 `ssh role@qiban.example.org` 连接，核对显示的指纹与控制台一致后接受。仅能登录另一个服务器用户的密钥需要另行授权给 role。
-3. 打开 Windows 栖伴 **1.3.0**，选择「连接 Linux 服务器」。填写主机、端口、用户名、私钥文件、`known_hosts` 文件。进入工作台后先看「监控台」，再打开「会客室」和「设置与备份」。文件上传、配置和任务均归本次连接的服务器用户。
+3. 打开 Windows 栖伴 **1.3.1**，选择「连接 Linux 服务器」。填写主机、端口、用户名、私钥文件、`known_hosts` 文件。进入工作台后先看「监控台」，再打开「会客室」和「设置与备份」。文件上传、配置和任务均归本次连接的服务器用户。
 4. 只希望本机管理时，运行 `qiban-management access disable-ssh`。它会关闭栖伴的远程管理连接，系统 SSH 终端和已启动的平台继续运行。
 
 Linux 自身可用 `qiban-connect --terminal`。已有图形会话时安装 `python3-gi gir1.2-gtk-3.0`，运行 `qiban-connect --gui --once` 可用一次性连接窗口。[远程工作台及 SSH 配置文件格式](../platforms/windows-remote/README.md)

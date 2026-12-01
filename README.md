@@ -8,7 +8,7 @@
 
 首次在服务器部署，可按[Ubuntu 24.04 从源码安装与使用](docs/LINUX_INSTALL.md)构建软件包、初始化角色资料、配置 Windows 远程工作台，并用自有会话核对平台收发。
 
-| 组件 | 1.3.0 提供的入口 |
+| 组件 | 1.3.1 提供的入口 |
 | --- | --- |
 | Windows 个人版 | WebView2 桌面、会客室、QQ、哔哩哔哩、上下文工作台与本机 PostgreSQL。支持管理记忆、视频学习记录与备份。[安装与首次使用](docs/GETTING_STARTED.md) |
 | Ubuntu 平台桥接 | Ubuntu 24.04 amd64 软件包。官方 QQ 和个人微信通过用户级服务运行，在私有虚拟显示中收发已配对会话的文本。哔哩哔哩通过共享连接器处理私信和评论回复。关闭管理终端后，Linux 仍持有平台进程与动作账本。[安装与配置](platforms/linux/bridges/README.md) |

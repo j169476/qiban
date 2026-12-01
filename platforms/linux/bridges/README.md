@@ -15,7 +15,7 @@
 Ubuntu 24.04 的 x86-64 用户可以直接安装发行包。先安装下载的文件，再在需要收件的普通用户下核对入口。
 
 ```sh
-sudo apt install ./qiban_1.3.0_amd64.deb
+sudo apt install ./qiban_1.3.1_amd64.deb
 qiban-bridges --version
 ```
 

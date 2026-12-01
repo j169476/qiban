@@ -13,7 +13,7 @@ internal sealed partial class ProbeWindow
     readonly AsyncLocal<RemoteManagementTransport?> receivingSession = new();
     readonly Label remoteLabel = new() { AutoSize = true, Margin = new Padding(9, 7, 8, 0) };
     readonly Button remoteToggle = new() { Text = "连接", AutoSize = true };
-    readonly FlowLayoutPanel connectionBar = new() { AutoSize = true, Dock = DockStyle.Top, Padding = new Padding(4, 2, 4, 2) };
+    readonly FlowLayoutPanel connectionBar = new() { AutoSize = true, Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(4, 2, 4, 2) };
     bool ReadyForManagement => IsRemote ? remoteState=="ready" && remote is not null :
         Program.ManagedInstall && component.State=="ready" && backend is {HasExited:false};
 
@@ -26,7 +26,16 @@ internal sealed partial class ProbeWindow
             else DisconnectRemote();
         };
         connectionBar.Controls.AddRange([remoteLabel, remoteToggle, choose]);
-        Controls.Add(connectionBar); connectionBar.BringToFront();
+        var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+        var content = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        content.Controls.Add(fallback);
+        content.Controls.Add(view);
+        layout.Controls.Add(connectionBar, 0, 0);
+        layout.Controls.Add(content, 0, 1);
+        Controls.Add(layout);
         ShowConnection();
     }
 
@@ -51,7 +60,6 @@ internal sealed partial class ProbeWindow
                 _=>"已断开管理连接。服务器继续运行。"
             };
             if(online)view.BringToFront();else fallback.BringToFront();
-            connectionBar.BringToFront();
         }
         PublishService();
     }
@@ -154,6 +162,10 @@ internal sealed partial class ProbeWindow
                 File.WriteAllText(output,JsonSerializer.Serialize(new{ok=false,state=remoteState,detail=remoteDetail}));
                 Result=1;return;
             }
+            var toolbar = connectionBar.RectangleToScreen(connectionBar.ClientRectangle);
+            var page = view.RectangleToScreen(view.ClientRectangle);
+            if (!view.Visible || page.Top < toolbar.Bottom || page.Height <= 0)
+                throw new InvalidOperationException("remote_page_layout");
             if(Program.RemoteFixtureSmoke){await RemoteFixtureSmoke(output);return;}
             // Exercise the same JS -> WebView message -> SSH -> WebView reply channel as normal pages.
             await view.CoreWebView2.ExecuteScriptAsync("""

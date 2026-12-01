@@ -333,10 +333,11 @@ internal sealed partial class ProbeWindow : Form
         if(Program.ShutdownInspect)Text="栖伴 · 退出流程验证（合成进程，无真实资料）";
         ClientSize = new Size(1080, 850); MinimumSize = new Size(560, 500);
         StartPosition = FormStartPosition.CenterScreen;
-        Controls.Add(fallback); Controls.Add(view); view.Visible = false;
+        if (IsRemote) SetUpConnectionBar();
+        else { Controls.Add(fallback); Controls.Add(view); }
+        view.Visible = false;
         shutdownPanel.Controls.Add(shutdownText);shutdownPanel.Controls.Add(forceExit);
         Controls.Add(shutdownPanel);Controls.Add(recoveryStatus);
-        if (IsRemote) SetUpConnectionBar();
         forceExit.Click+=(_,_)=>ForceExit();
         var menu = new ContextMenuStrip();
         menu.Items.Add("打开栖伴", null, (_, _) => RestoreWindow());

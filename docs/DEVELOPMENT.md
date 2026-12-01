@@ -10,9 +10,9 @@ Windows WebView2 工作台有本机与远程两种连接。前者使用本机管
 
 | 组件 | 版本及读取位置 |
 | --- | --- |
-| Python 包与插件 | 主项目、共享核心、连接器、运行时与两份栖伴插件清单均使用 `1.3.0`。 |
-| Windows 个人版与安装器 | 桌面程序和安装器的产品版本为 `1.3.0`，文件版本为 `1.3.0.0`。安装器默认从根目录 `pyproject.toml` 读取产品版本。 |
-| Linux 应用与 Debian 软件包 | 与 Windows 同为 `1.3.0`，deb 和 Windows 安装器均从根项目读取版本。安装后用 `qiban-management --version` 和 `qiban-bridges --version` 核对。SSH 管理协议为 v1。 |
+| Python 包与插件 | 主项目、共享核心、连接器、运行时与两份栖伴插件清单均使用 `1.3.1`。 |
+| Windows 个人版与安装器 | 桌面程序和安装器的产品版本为 `1.3.1`，文件版本为 `1.3.1.0`。安装器默认从根目录 `pyproject.toml` 读取产品版本。 |
+| Linux 应用与 Debian 软件包 | 与 Windows 同为 `1.3.1`，deb 和 Windows 安装器均从根项目读取版本。安装后用 `qiban-management --version` 和 `qiban-bridges --version` 核对。SSH 管理协议为 v1。 |
 | Ubuntu 后台 | 两套镜像构建时复制共享核心，可在镜像内读取 `companion_core.__version__`。SSH 握手和状态快照报告 `protocol_version: 1`。 |
 | Windows 只读远程控制台 | 使用 SSH 状态协议 v1。该客户端尚未指定独立产品版号，现有编译方式生成的 EXE 文件版本为 `0.0.0.0`。 |
 
@@ -35,8 +35,8 @@ python -m venv .dev/storage-python
 .dev/storage-python/Scripts/python.exe scripts/desktop_probe/build_storage.py --output .dev/storage --work .dev/storage-work
 python scripts/desktop_probe/build_postgres.py --source "C:/BuildTools/postgresql" --output .dev/postgres
 ./scripts/desktop_probe/build.ps1 -ManagedApplication -SubscriptionValidation -OutputDirectory .dev/desktop
-python scripts/desktop_probe/assemble_application.py --desktop .dev/desktop --storage .dev/storage/Qiban.Storage --postgres .dev/postgres --qq-runtime .dev/qq --speech .dev/speech --output dist/Qiban-1.3.0
-python scripts/desktop_probe/installer/build_installer.py --app dist/Qiban-1.3.0 --output-dir dist/Qiban-1.3.0-Installer --iscc "C:/BuildTools/InnoSetup/ISCC.exe"
+python scripts/desktop_probe/assemble_application.py --desktop .dev/desktop --storage .dev/storage/Qiban.Storage --postgres .dev/postgres --qq-runtime .dev/qq --speech .dev/speech --output dist/Qiban-1.3.1
+python scripts/desktop_probe/installer/build_installer.py --app dist/Qiban-1.3.1 --output-dir dist/Qiban-1.3.1-Installer --iscc "C:/BuildTools/InnoSetup/ISCC.exe"
 ```
 
 公开安装包使用 `--qq-support` 从已核验的本机资源复制 Node.js 和项目自己的适配组件，使用 `--speech` 打包语音。腾讯组件由用户从本机安装目录导入。自用构建可改用 `--qq-runtime` 指定完整的 QQ 组件目录。Windows 安装程序的清单记录每个文件和最终安装包的 SHA-256。个人微信收发使用 Linux 桌面桥接。
@@ -79,7 +79,7 @@ python -m pytest -q tests_postgres/test_windows_generic_actions.py tests_postgre
 
 ```powershell
 python scripts/prepare_release.py
-python scripts/prepare_release.py --output .dev/releases/qiban-1.3.0
+python scripts/prepare_release.py --output .dev/releases/qiban-1.3.1
 ```
 
 发布工具导出经审查的源码、使用文档、许可与美术素材。公开仓库保留当前用户指南和模型参考表。原始测试记录、交接文档和完整安装包存放在本机。
