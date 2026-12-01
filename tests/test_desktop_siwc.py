@@ -89,7 +89,8 @@ def wait(value, state=None):
     raise AssertionError('Broker did not settle')
 
 
-def flow(tmp_path, signing, *, scope='openid offline_access chatgpt.tokens.use.direct', saved=None, cancel_after_exchange=False):
+def flow(tmp_path, signing, *, scope='openid offline_access chatgpt.tokens.use.direct', saved=None,
+         cancel_after_exchange=False, broker=DesktopSiwc):
     store, calls, parameters = Store(), [], {}
     if saved:
         store.value = copy.deepcopy(saved)
@@ -109,7 +110,7 @@ def flow(tmp_path, signing, *, scope='openid offline_access chatgpt.tokens.use.d
             value.cancel()
         return {'id_token': token(signing, nonce=parameters['nonce'][0]), 'access_token': 'SYNTHETIC-ACCESS',
                 'refresh_token': 'SYNTHETIC-REFRESH', 'expires_in': 3600, 'token_type': 'Bearer', 'scope': scope}
-    value = DesktopSiwc(tmp_path, store, transport=transport)
+    value = broker(tmp_path, store, transport=transport)
     value.begin('login')
     wait(value, 'waiting')
     parameters.update(parse_qs(urlsplit(value.open_login()['url']).query))
@@ -121,6 +122,26 @@ def complete(value, parameters, **overrides):
     with urlopen(parameters['redirect_uri'][0] + '?' + urlencode(query), timeout=2) as response:
         assert response.status == 200
     return wait(value)
+
+
+def test_linux_remote_callback_consumes_only_current_flow(tmp_path, signing):
+    from qiban.linux_bridge.host import LinuxAccounts
+
+    value, _, calls, params = flow(tmp_path, signing, broker=LinuxAccounts)
+    try:
+        path = '/auth/callback?' + urlencode({'state': params['state'][0], 'code': 'synthetic-code',
+                                              'client_id': 'oaiapp_synthetic'})
+        for wrong in ('https://elsewhere.invalid' + path, path.replace(params['state'][0], 'stale'),
+                      path + '#fragment'):
+            with pytest.raises(AssistantError):
+                value.complete_login(wrong)
+        assert value.complete_login(path) == {'received': True}
+        with pytest.raises(AssistantError):
+            value.complete_login(path)
+        assert wait(value)['state'] == 'authenticated'
+        assert sum(url == TOKEN for url, _, _ in calls) == 1
+    finally:
+        value.close()
 
 
 def test_real_loopback_authentication_and_restart_keep_tokens_private(tmp_path, signing):

@@ -27,6 +27,7 @@
 </div>
 <div class="probe-menu-block">
 <p class="probe-menu-title">应用</p>
+<button type="button" class="probe-menu-item" id="choose-connection">打开其他连接…</button>
 <button type="button" class="probe-menu-item" id="jump-lock" data-jump="management-lock">应用密码锁…</button>
 <button type="button" class="probe-menu-item" id="tray">收至托盘</button>
 <a class="button secondary probe-menu-item" href="/manual">应用使用说明</a>
@@ -212,6 +213,29 @@
 <button type="button" class="probe-tab" data-tab-group="platforms" data-tab-target="wechat" aria-pressed="false"><svg class="platform-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 16a8 6 0 1 1 3-9"/><path d="m5 14-1 4 4-2"/><path d="M22 14a6 5 0 1 0-3 4l3 2-1-4"/><path d="M7 9h.01M12 9h.01M13 14h.01M18 14h.01"/></svg>微信</button>
 <button type="button" class="probe-tab" data-tab-group="platforms" data-tab-target="bilibili" aria-pressed="false"><svg class="platform-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="15" rx="4"/><path d="m8 2 3 4m5-4-3 4M8 12v3m8-3v3m-6 2h4"/></svg>B站</button>
 </nav>
+<script src="/linux-bridges.js" defer></script>
+<section class="card" id="linux-bridge-panel" hidden data-nav-page="platforms" data-platform-pane="qq wechat">
+<h2 data-bridge-heading>Linux 会话配对</h2><p data-bridge-model class="note"></p>
+<div class="actions"><button type="button" data-bridge-open class="secondary">打开客户端登录</button>
+<button type="button" data-bridge-refresh class="secondary">刷新配对状态</button></div>
+<dialog id="linux-login-view" aria-labelledby="linux-login-title">
+<h2 id="linux-login-title"></h2>
+<p data-login-status role="status" aria-live="polite"></p>
+<img data-login-qr alt="当前登录二维码" hidden>
+<div class="actions"><button type="button" data-login-close>关闭</button></div>
+</dialog>
+<div data-bridge-routes></div>
+<details><summary>配对或重新核验私聊</summary>
+<form data-bridge-pair>
+<label>平台账号标识<input name="account" required maxlength="128" pattern="[A-Za-z0-9_.:@\-]+"></label>
+<label>对端标识<input name="target" required maxlength="128" pattern="[A-Za-z0-9_.:@\-]+"></label>
+<label>服务器上的会话窗口标题<input name="title" required maxlength="160"></label>
+<label>配对原话<input name="witness" required minlength="8" maxlength="256" autocomplete="off"></label>
+<p class="note">请在 Linux 客户端打开该私聊，并输入双方刚核对的唯一一条原话。已启用的平台须先在监控台停止，才能重新配对。</p>
+<label><input type="checkbox" name="self_chat"> 这是本人的设备自聊或文件传输助手</label>
+<label data-bridge-prefix>普通微信私聊约定的来信前缀<input name="incoming_prefix" maxlength="80"></label>
+<button type="submit">核验并启用私聊</button></form></details>
+<p data-bridge-notice role="status" aria-live="polite"></p></section>
 <section class="card" id="qq-panel" hidden data-nav-page="platforms" data-platform-pane="qq"><h2>QQ 账号</h2>
 <p id="qq-current"></p>
 

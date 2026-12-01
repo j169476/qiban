@@ -1,6 +1,6 @@
 # Windows 个人版安装与首次使用
 
-在 Windows 本机与角色对话，按下文安装个人版。要从 Windows 查看 Ubuntu 后台，请使用独立的远程控制台。[远程控制台使用说明](../platforms/windows-remote/README.md) · [Ubuntu 后台说明](../platforms/linux/README.md)
+在 Windows 启动工作台后，可打开本机资料，也可选择远程连接，使用同一界面管理 Ubuntu 上运行的栖伴。[远程控制台使用说明](../platforms/windows-remote/README.md) · [Ubuntu 后台说明](../platforms/linux/README.md)
 
 ## 打开栖伴
 

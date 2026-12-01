@@ -34,6 +34,70 @@ class Node:
     def get_child_at_index(self, index):
         return self.children[index]
 
+    def get_state_set(self):
+        return SimpleNamespace(contains=lambda state: state == "editable" and self.css == "composer")
+
+
+@pytest.mark.parametrize("platform", ["qq", "wechat"])
+@pytest.mark.parametrize(("case", "clicks", "failure"), [
+    ("operator_route", 1, None), ("already_open", 0, None), ("duplicate", 0, "bridge_ambiguous_chat"),
+    ("draft", 0, "desktop_existing_draft"), ("bad_marker", 1, "bridge_witness_missing"),
+    ("preview_only", 0, "bridge_chat_not_identified")])
+def test_open_known_chat_from_recent_list_revalidates_heading_and_witness(monkeypatch, platform, case, clicks, failure):
+    from qiban.linux_bridge.desktop import digest
+
+    route = SimpleNamespace(title="测试私聊", witness=digest("已核对的原话"), platform=platform)
+    title = "别的会话" if case == "preview_only" else route.title
+    if platform == "qq":
+        text = Node("static", title)
+        details = Node("section", children=[text, Node("section"), Node("section", children=[Node("static", route.title)])])
+        item = Node("section", children=[Node("section", children=[Node("section"), details])])
+        listing = Node("embedded", "会话列表")
+    else:
+        item = Node("list-item", title + "\n" + route.title)
+        listing = Node("list", "Chats")
+    listing.children = [item, item] if case == "duplicate" else [item]
+    frame = Node("frame")
+    app = Node("application", children=[frame])
+    ui = NativeDesktop.__new__(NativeDesktop)
+    ui.bus_error = RuntimeError
+    ui._owner = lambda app, plat: 530
+    ui._showing = lambda node: True
+    ui._editor_text = lambda editor: "草稿" if case == "draft" else ""
+    ui._focus = lambda v, n: (42, 70, 73)
+    tapped = []
+
+    def make_frame(opened):
+        marker = "无见证" if case == "bad_marker" else "已核对的原话"
+        if platform == "wechat":
+            history = Node("list", "Messages", children=[Node("list-item", marker)])
+        else:
+            history = Node("embedded", css="chat-msg-area__vlist", children=[Node(
+                "section", css="msg-content-container container--others",
+                children=[Node("section", css="message-content", children=[Node("static", marker)])])])
+        header = Node("label", route.title if opened else "另一个会话")
+        composer = Node("text", css="composer")
+        frame.children = [listing, header, history, composer, Node("push-button", "发送")]
+        def rect(n):
+            return SimpleNamespace(x=100, width=40, height=18,
+                                   y=35 if n is header else 70 if n is history else 120)
+        ui._rect = rect
+    make_frame(case == "already_open")
+    def click(x, y, button):
+        tapped.append(button)
+        make_frame(True)
+        return True
+    ui.api = SimpleNamespace(get_desktop=lambda _: Node("desktop", children=[app]),
+                             StateType=SimpleNamespace(EDITABLE="editable"), generate_mouse_event=click)
+    monkeypatch.setattr(atspi, "time", SimpleNamespace(sleep=lambda _: None))
+    if failure:
+        with pytest.raises(AssistantError) as exc:
+            ui.open_route(route)
+        assert exc.value.code == failure
+    else:
+        assert ui.open_route(route).messages[0].text == "已核对的原话"
+    assert tapped == (["b1d" if platform == "qq" else "b1c"] * clicks)
+
 
 def test_linux_bili_dependency_matches_shared_project():
     project = tomllib.loads((ROOT/"pyproject.toml").read_text(encoding="utf-8"))

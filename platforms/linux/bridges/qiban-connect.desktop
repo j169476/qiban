@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Qiban Connections
+Name[zh_CN]=栖伴 · 连接与远程管理
+Comment=Connect to a Qiban service and manage local SSH access
+Comment[zh_CN]=连接栖伴服务，设置本机 SSH 管理访问
+Exec=/usr/bin/qiban-connect --gui
+Terminal=false
+Categories=Network;Settings;
+StartupNotify=true

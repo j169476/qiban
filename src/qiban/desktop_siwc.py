@@ -231,22 +231,35 @@ class DesktopSiwc(DesktopCodex):
     def _login(self, value):
         state, nonce, verifier = (secrets.token_urlsafe(48) for _ in range(3))
         result = []
+
+        def consume(path):
+            with self.lock:
+                self._guard()
+                if result or not self.url or self.state.get('state') != 'waiting':
+                    raise ValueError('Inactive authorization callback')
+                try:
+                    answer = callback(path, state, value.get('client_id'))
+                except AssistantError as error:
+                    if error.code != 'siwc_denied':
+                        raise
+                    result.append(error)
+                    return False
+                result.append(answer)
+                return True
+
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
             def do_GET(self):
                 try:
-                    answer = callback(self.path, state, value.get('client_id'))
-                except AssistantError as error:
-                    result.append(error)
-                    body = b'Authorization was declined. Return to Qiban.'
-                except ValueError:
+                    accepted = consume(self.path)
+                except (ValueError, AssistantError):
                     self.send_error(400, 'Invalid authorization callback')
                     return
                 else:
-                    result.append(answer)
-                    body = b'Authorization received. Return to Qiban to check verification.'
+                    body = (b'Authorization received. Return to Qiban to check verification.' if accepted
+                            else b'Authorization was declined. Return to Qiban.')
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/plain; charset=utf-8')
                 self.send_header('Cache-Control', 'no-store')
@@ -280,13 +293,18 @@ class DesktopSiwc(DesktopCodex):
             with self.lock:
                 self._guard()
                 self.url = AUTHORIZE + '?' + urlencode(parameters)
+                self._pending_callback = consume
                 self.state = {'state': 'waiting', 'message': '请在官方页面授权 Qiban；本次仅验证登录，不发送模型请求。'}
             deadline = time.monotonic() + 600
-            while not result:
-                self._guard()
-                if time.monotonic() > deadline:
-                    raise AssistantError('model_timeout', 'Authorization timeout')
-                server.handle_request()
+            try:
+                while not result:
+                    self._guard()
+                    if time.monotonic() > deadline:
+                        raise AssistantError('model_timeout', 'Authorization timeout')
+                    server.handle_request()
+            finally:
+                with self.lock:
+                    self._pending_callback = None
         with self.lock:
             self.url = None
         self._guard()

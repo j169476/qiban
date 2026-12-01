@@ -7,10 +7,7 @@ from pathlib import Path
 
 from filelock import FileLock
 
-from bili_assistant.bilibili import Bilibili
 from bili_assistant.connector import BilibiliConnector
-from bili_assistant.engine import Engine
-from bili_assistant.profiles import profile
 from companion_core import events
 from companion_core.contracts import Event
 from companion_core.errors import AssistantError
@@ -18,12 +15,14 @@ from companion_core.postgres import PostgresStore
 from companion_core.reply_authorization import ReplyAuthorizations
 from companion_core.runtime import Companion
 
-from .desktop import DesktopPort, routes
+from .desktop import DesktopPort, desktop_ui, routes
 
 PLATFORMS = ("qq", "wechat", "bilibili")
 
 
 def open_store(root, *, initialize=False):
+    from qiban.remote_host_profile import linux_profile
+
     root = Path(root).expanduser().absolute()
     if initialize:
         root.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -47,7 +46,7 @@ def open_store(root, *, initialize=False):
     info = key.stat()
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size != 32:
         raise AssistantError("bridge_key_permissions", "请核对桥接密钥文件")
-    store = PostgresStore(root, options, key.read_bytes(), profile())
+    store = PostgresStore(root, options, key.read_bytes(), linux_profile())
     if initialize:
         store.migrate()
         if not store.initialize()["ok"]:
@@ -109,8 +108,10 @@ class LocalOwner:
             raise AssistantError("not_owner", "当前进程不属于该桥接运行")
 
 
-def adapter(store, platform, *, ui=None):
+def adapter(store, platform, *, ui=None, ui_factory=desktop_ui, client_control=None):
     if platform == "bilibili":
+        from bili_assistant.bilibili import Bilibili
+        from bili_assistant.engine import Engine
         uid = store.read("manifest")["data"]["account_uid"]
         if not uid:
             raise AssistantError("login_required", "请为长期运行的桥接器登录 B 站账号")
@@ -118,14 +119,11 @@ def adapter(store, platform, *, ui=None):
     account = store.state("linux-desktop-account:" + platform)
     if not account:
         raise AssistantError("bridge_unpaired", "尚未配对该客户端的会话")
-    if ui is None:
-        from .atspi import NativeDesktop
-        ui = NativeDesktop(store.runtime / "desktop-ui.lock")
-    return DesktopPort(store, ui, platform, account)
+    return DesktopPort(store, ui, platform, account, ui_factory=ui_factory, client_control=client_control)
 
 
-def runtime(store, platform, *, ui=None):
-    port = adapter(store, platform, ui=ui)
+def runtime(store, platform, *, ui=None, client_control=None):
+    port = adapter(store, platform, ui=ui, client_control=client_control)
     return Companion(store, None, LocalOwner(), [port], run_key="linux-bridge-run:" + platform)
 
 

@@ -1,2 +1,2 @@
 """Codex implementation of model and host ports."""
-__version__ = "1.2.0"
+__version__ = "1.3.0"

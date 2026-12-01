@@ -351,3 +351,10 @@ button.is-loading::before{content:'';position:absolute;left:10px;top:50%;width:4
 #notification-items .inbox-row{display:grid;grid-template-columns:auto 1fr auto;padding:10px 0;border-top:1px solid var(--probe-line)}
 .inbox-row small{opacity:.75}.inbox-row.unread span{font-weight:650}
 @media(max-width:850px){#notification-items .inbox-row{grid-template-columns:auto 1fr}.inbox-row small{grid-column:2}}
+body[data-linux-bridge] #qq-panel,
+body[data-linux-bridge] #qq-targets-area,
+body[data-linux-bridge] #wechat-bridge-guide,
+body[data-linux-bridge] #group-modes-panel { display: none !important; }
+#linux-login-view { box-sizing: border-box; width: min(25rem, 90vw); max-height: 88vh; padding: 1.25rem; border: 1px solid #d8cde1; border-radius: 14px; color: inherit; }
+#linux-login-view::backdrop { background: rgba(31,25,41,.48); }
+#linux-login-view img { width: min(100%, 18rem); height: auto; image-rendering: pixelated; }

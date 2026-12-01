@@ -124,6 +124,9 @@ class DesktopBili:
                 loop.call_soon_threadsafe(task.cancel)
             self.worker = None
 
+    def save_account(self, saved):
+        atomic_write(self.path, crypt(json.dumps(saved, ensure_ascii=False).encode(), self.binding))
+
     def close(self):
         with self.lock:
             self._end("cancelled","登录已取消。")
@@ -282,7 +285,7 @@ class DesktopBili:
                         if (latest["revision"] if latest else None)!=self.original:
                             self._end("failed","已绑定账号发生变化，请重新登录。")
                             return self._view(latest)
-                        atomic_write(self.path,crypt(json.dumps(saved,ensure_ascii=False).encode(),self.binding))
+                        self.save_account(saved)
                 except (Timeout,OSError):
                     raise AssistantError("bili_account_write","保存账号失败，请重试。") from None
                 account = saved

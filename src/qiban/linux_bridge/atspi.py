@@ -1,10 +1,8 @@
 """Read a verified open chat and operate its actual composer on X11."""
-import os
 import re
 import subprocess
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 from filelock import FileLock
 
@@ -116,16 +114,12 @@ class NativeDesktop:
     @staticmethod
     def _owner(app, platform):
         pid = app.get_process_id()
-        try:
-            proc = Path("/proc") / str(pid)
-            exe = (proc / "exe").readlink().as_posix().lower()
-            return pid if proc.stat().st_uid == os.getuid() and exe.startswith(
-                "/opt/qq/" if platform == "qq" else "/opt/wechat/") else None
-        except OSError:
-            return None
+        from .managed_clients import owned_process
+        return pid if owned_process(pid, platform) else None
 
     def snapshot(self, route):
         found = []
+        missing_witness = False
         try:
             for app in children(self.api.get_desktop(0)):
                 if not app or not (pid := self._owner(app, route.platform)):
@@ -134,14 +128,98 @@ class NativeDesktop:
                     # Electron can omit SHOWING on the application frame even when
                     # the native window and all three chat controls are visible.
                     if frame:
-                        view = self._frame(frame, pid, route)
+                        try:
+                            view = self._frame(frame, pid, route)
+                        except AssistantError as error:
+                            if error.code != "bridge_witness_missing":
+                                raise
+                            missing_witness = True
+                            continue
                         if view:
                             found.append(view)
         except self.bus_error:
             problem("desktop_unavailable")
+        if not found and missing_witness:
+            problem("bridge_witness_missing")
         if len(found) != 1:
             problem("bridge_chat_not_identified" if not found else "bridge_ambiguous_chat")
         return found[0]
+
+    def open_route(self, route):
+        """Only pairing and authorized polling may switch a visible recent conversation."""
+        try:
+            return self.snapshot(route)
+        except AssistantError as error:
+            if error.code != "bridge_chat_not_identified":
+                raise
+        try:
+            candidates = []
+            for app in children(self.api.get_desktop(0)):
+                if not app or not (pid := self._owner(app, route.platform)):
+                    continue
+                for frame in children(app):
+                    if frame is None:
+                        continue
+                    nodes = list(walk(frame))
+                    current = self._recent_rows(nodes, route)
+                    for n in nodes:
+                        if self._showing(n) and (role(n) == "password-text" or
+                                n.get_state_set().contains(self.api.StateType.EDITABLE) and self._editor_text(n) != ""):
+                            problem("desktop_existing_draft")
+                    for row in current:
+                        candidates.append((pid, frame, row))
+            if len(candidates) != 1:
+                problem("bridge_ambiguous_chat" if candidates else "bridge_chat_not_identified")
+            pid, frame, row = candidates[0]
+            if not self._showing(row):
+                problem("bridge_chat_not_identified")
+            box = self._rect(frame)
+            selected = View([], pid, None, None, (box.x, box.y, box.width, box.height))
+            _, x, y = self._focus(selected, row)
+            if not self.api.generate_mouse_event(x, y, "b1d" if route.platform == "qq" else "b1c"):
+                problem("desktop_click_unconfirmed")
+            for delay in (.15, .3, .5, .7):
+                time.sleep(delay)
+                try:
+                    return self.snapshot(route)
+                except AssistantError as error:
+                    if error.code != "bridge_chat_not_identified":
+                        raise
+        except self.bus_error:
+            problem("desktop_unavailable")
+        problem("bridge_chat_not_identified")
+
+    def _recent_rows(self, nodes, route):
+        matched = []
+        for listing in nodes:
+            if not self._showing(listing):
+                continue
+            if route.platform == "wechat":
+                if role(listing) != "list" or listing.get_name() not in ("Chats", "聊天", "会话列表"):
+                    continue
+                for row in children(listing):
+                    if row is None or role(row) != "list-item":
+                        continue
+                    first = (row.get_name() or "").splitlines()
+                    if first and first[0].strip() == route.title:
+                        matched.append(row)
+            elif role(listing) == "embedded" and listing.get_name() == "会话列表":
+                # The observed Electron row has a container with two sections:
+                # avatar, then title followed by time and preview. A preview
+                # containing the title cannot itself identify the conversation.
+                for item in children(listing):
+                    if item is None or item.get_child_count() != 1:
+                        continue
+                    line = item.get_child_at_index(0)
+                    if not line or role(line) != "section" or line.get_child_count() != 2:
+                        continue
+                    details = line.get_child_at_index(1)
+                    if not details or role(details) != "section" or details.get_child_count() < 1:
+                        continue
+                    name = details.get_child_at_index(0)
+                    if name and role(name) == "static" and name.get_name() == route.title:
+                        matched.append(name)
+        return matched
 
     def _frame(self, frame, pid, route):
         nodes = list(walk(frame))
@@ -174,7 +252,7 @@ class NativeDesktop:
             return None
         messages = (qq_rows if route.platform == "qq" else wechat_rows)(histories[0])
         if sum(digest(m.text) == route.witness for m in messages) != 1:
-            return None
+            problem("bridge_witness_missing")
         box = self._rect(frame)
         return View(messages, pid, editors[0], buttons[0], (box.x, box.y, box.width, box.height))
 

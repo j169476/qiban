@@ -221,8 +221,12 @@ def _wechat_accounts(store, installation, db=None):
 def accounts(manager, db=None):
     """Every saved account whose registration can still be proven without a connector."""
     store = manager.store
-    rows = [*_qq_accounts(store, db, qq=getattr(manager, "qq", None)),
-            *_wechat_accounts(store, manager.installation, db)]
+    linux_platforms = getattr(manager, "linux_platforms", None)
+    if linux_platforms is not None:
+        rows = linux_platforms.accounts(db=db)
+    else:
+        rows = [*_qq_accounts(store, db, qq=getattr(manager, "qq", None)),
+                *_wechat_accounts(store, manager.installation, db)]
     for row in rows:
         row["key"] = row["platform"] + ":" + row["account"]
     # One stable total order so a cursor page can neither repeat nor skip an account.

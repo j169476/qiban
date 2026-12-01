@@ -11,8 +11,8 @@
     <Product>栖伴 Qiban</Product>
     <AssemblyTitle>栖伴 Qiban</AssemblyTitle>
     <Company>栖伴</Company>
-    <Version>1.2.0</Version>
-    <FileVersion>1.2.0.0</FileVersion>
+    <Version>1.3.0</Version>
+    <FileVersion>1.3.0.0</FileVersion>
     <InformationalVersion>$(Version)</InformationalVersion>
     <AssemblyVersion>1.0.0.0</AssemblyVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>

@@ -322,7 +322,7 @@ class DesktopScheduler:
             state.generation, state.next_poll, state.next_cycle, state.failures = run["generation"], 0, 0, 0
         broker = getattr(getattr(self.runtime, 'management', None), 'codex', None)
         wait = getattr(broker, 'waiting_for_renewal', None)
-        if wait and await asyncio.to_thread(wait):
+        if wait and (not hasattr(self.runtime, 'uses_subscription') or self.runtime.uses_subscription(platform)) and await asyncio.to_thread(wait):
             # Leave incoming messages at their original cursor until the account
             # is usable, including a provider-requested retry delay after wake.
             state.next_poll = self.clock() + 2

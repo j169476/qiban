@@ -369,6 +369,9 @@ class DesktopManagement:
             fields.update(desktop_learning.FIELDS)
             fields.update(desktop_record_versions.FIELDS)
             fields.update(desktop_library_versions.FIELDS)
+            linux_platforms = getattr(self, 'linux_platforms', None)
+            if linux_platforms is not None:
+                fields.update(linux_platforms.fields)
             fields.update({
                 'group_modes.list': {'platform','account','after'} | ({'target'} if 'target' in args else set()),
                 'group_modes.save': {'platform','account','target','expected','listen','proactive'},
@@ -417,7 +420,7 @@ class DesktopManagement:
                 result = self.disable_lock(args['password'])
             else:
                 request = self.request()
-                if op in {'group_modes.save','reminders.cancel','reminders.reschedule','matters.stop','privacy.correct',
+                if op in {'bridge.pair','bridge.revoke','group_modes.save','reminders.cancel','reminders.reschedule','matters.stop','privacy.correct',
                           'context.source_save','context.preset_save','context.preset_apply',
                           'records.restore_version','facts.restore_version','library.replace','library.restore',
                           'config.patch','records.correct','records.advanced_commit','records.delete','growth.rebuild','facts.retention_save','facts.confirm','facts.correct','foundation.add','baseline.publish','relationship.save','relationship.clear','relationship.link_confirm','relationship.link_revoke','audience.save','media.configure','media.preserve','media.budget.configure','media.capacity.configure','media.voice.configure','stickers.import_file','stickers.configure','files.import_file','files.configure','files.settings.configure','reply_quota.account_save','reply_quota.scope_save','reply_quota.scope_reset','reply_exclusion.exclude','reply_exclusion.restore','sharing.commit','relations.commit'}:
@@ -444,6 +447,8 @@ class DesktopManagement:
                         from .desktop_qq_targets import adapter
                         if self.store.state('core-run:qq', {}).get('status') != 'active':
                             self.runtime.configure_platform('qq', adapter(self.qq))
+                    if op == 'bridge.pair':
+                        linux_platforms.refresh(args['platform'])
                 else:
                     result = self._operation(request,op,args)
             return {'ok':True,'result':result}
@@ -471,6 +476,10 @@ class DesktopManagement:
             raise AssistantError('management_request','请提供基础记忆标识和人物卡版本')
 
     def _operation(self, request, op, args):
+        linux_platforms = getattr(self, 'linux_platforms', None)
+        if linux_platforms is not None and op in linux_platforms.fields:
+            self.authority.require(request, administrator=True)
+            return linux_platforms.operation(op, args)
         if op.startswith(('matters.', 'privacy.')):
             from .desktop_matters import operate
             self.authority.require(request, administrator=True)

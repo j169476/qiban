@@ -17,6 +17,71 @@ from tests_postgres.test_bili_governance import pg_profile as pg_profile
 MARK = "operator-verified-pairing-token"
 
 
+def test_remote_management_pair_revoke_quota_and_model_routes(pg_store, monkeypatch):
+    from qiban.desktop_management import DesktopManagement, provision_owner
+    from qiban.linux_bridge.host import configure
+    from tests_postgres.test_desktop_management import call
+
+    provision_owner(pg_store, "remote-test", "linux-test-owner")
+    manager = DesktopManagement(pg_store, "remote-test", "linux-test-owner")
+    monkeypatch.delenv("QIBAN_PLATFORM_API_KEY", raising=False)
+    monkeypatch.delenv("QIBAN_PLATFORM_MODEL", raising=False)
+    runtime = configure(manager, "authorized-test")
+    ui = Desktop("wechat")
+    manager.linux_platforms.ui = lambda store: ui
+    try:
+        assert runtime.platform_model("local") is not None
+        for platform in ("qq", "bilibili", "wechat"):
+            assert runtime.platform_model(platform) is None and not runtime.model_ready(platform)
+        pair = dict(platform="wechat", account="self", target="peer", title="own chat", witness=MARK,
+                    self_chat=True, incoming_prefix="", expected=None)
+        assert call(manager, "bridge.pair", pair)["ok"]
+        assert "wechat" in runtime.cores
+        status = call(manager, "bridge.status", {"platform": "wechat"})["result"]
+        assert status["routes"][0]["enabled"] and MARK not in str(status)
+        summary = call(manager, "reply_quota.summary", {"after": ""})["result"]
+        assert "self" in str(summary)
+        revoke = {k: pair[k] for k in ("platform", "account", "target")}
+        assert call(manager, "bridge.revoke", {**revoke, "expected": "stale"})["error"] == "edit_conflict"
+        assert call(manager, "bridge.revoke", {**revoke, "expected": status["routes"][0]["version"]})["ok"]
+        assert not call(manager, "bridge.status", {"platform": "wechat"})["result"]["routes"][0]["enabled"]
+    finally:
+        runtime.close()
+        manager.codex.close()
+
+
+def test_linux_bili_remote_web_login_can_rebind_missing_secret(pg_store, monkeypatch):
+    from bili_assistant import credentials
+    from qiban.desktop_management import DesktopManagement, provision_owner
+    from qiban.linux_bridge.bili_account import LinuxBili
+    from tests_postgres.test_desktop_management import call
+
+    provision_owner(pg_store, "linux-bili-test", "owner")
+    manager = DesktopManagement(pg_store, "linux-bili-test", "owner")
+    secret_service = {}
+    monkeypatch.setattr(credentials.keyring, "get_password", lambda name, key: secret_service.get((name, key)))
+    monkeypatch.setattr(credentials.keyring, "set_password", lambda name, key, val: secret_service.update({(name, key): val}))
+    patch(pg_store, "manifest", account_uid="123")
+    async def verify(fields):
+        assert fields["sessdata"] == "synthetic-session"
+        return {"uid": "123", "name": "测试角色"}
+    manager.bili = LinuxBili(manager, pg_store.runtime, browser_verify=verify)
+    session = {"session": manager.session_id}
+    before = call(manager, "bili.status", session)["result"]
+    assert before["current"]["uid"] == "123" and "重新登录" in before["message"]
+    with pytest.raises(AssistantError):
+        manager.bili.require_run_account([["bilibili", "123"]])
+    started = call(manager, "bili.browser", session)["result"]
+    saved = call(manager, "bili.browser_complete", {**session, "ticket": started["ticket"],
+                 "cookies": {"sessdata": "synthetic-session", "bili_jct": "synthetic-csrf"}})
+    assert saved["ok"] and saved["result"]["current"] == {"uid": "123", "name": "测试角色"}
+    assert len(secret_service) == 1 and manager.bili.credential_provider("123").load().sessdata == "synthetic-session"
+    assert "synthetic-session" not in str(saved) and not manager.bili.path.exists()
+    assert call(manager, "bili.browser_complete", {**session, "ticket": started["ticket"],
+                "cookies": {"sessdata": "synthetic-session", "bili_jct": "synthetic-csrf"}})["error"] == "bili_stale"
+    manager.bili.close()
+
+
 class Desktop:
     def __init__(self, platform):
         self.messages = [Message("in" if platform == "qq" else "unknown", MARK)]
@@ -44,6 +109,69 @@ class Desktop:
             if self.lose_ack:
                 raise AssistantError("desktop_gone", "窗口已关闭")
         submit(click)
+
+
+@pytest.mark.parametrize("condition", ["return_to_A", "revoked", "ambiguous", "draft", "unknown"])
+async def test_two_paired_chats_only_reselect_the_verified_author_before_send(pg_store, condition):
+    class TwoChats(Desktop):
+        def __init__(self):
+            super().__init__("qq")
+            self.current = "a"
+            self.opened = []
+            self.refusal = None
+            self.history = {key: [Message("in", MARK + key)] for key in ("a", "b")}
+
+        def snapshot(self, route):
+            if self.current != route.target:
+                raise AssistantError("bridge_chat_not_identified", "目标私聊未打开")
+            self.messages = self.history[route.target]
+            return super().snapshot(route)
+
+        def open_route(self, route):
+            if self.current != route.target:
+                if self.refusal:
+                    raise AssistantError(self.refusal, "当前无法安全选择会话")
+                self.current = route.target
+                self.opened.append(self.current)
+            return self.snapshot(route)
+
+    ui = TwoChats()
+    for key in ("a", "b"):
+        bind(pg_store, ui, "qq", "desk", key, "好友"+key, MARK+key)
+    pg_store.set_state("linux-desktop-account:qq", "desk")
+    core = service.runtime(pg_store, "qq", ui=ui)
+    core.start()
+    ui.history["a"].append(Message("in", "A 的来信"))
+    await service.poll(core)
+    event, = await core.poll(receive=False)
+    assert event.actor.user_id == "a" and ui.current == "b"
+    ui.opened.clear()
+    a = next(r for r in routes(pg_store, "qq", "desk") if r.target == "a")
+    if condition == "revoked":
+        auth = ReplyAuthorizations(pg_store)
+        auth.update(a.scope, expected_version=auth.record(a.scope)["version"], enabled=False, actor="owner")
+    if condition == "ambiguous":
+        ui.refusal = "bridge_ambiguous_chat"
+    if condition == "draft":
+        ui.refusal = "desktop_existing_draft"
+    ui.lose_ack = condition == "unknown"
+    if condition == "revoked":
+        with pytest.raises(AssistantError):
+            await service.reply(core, event.id, "只发给 A")
+        assert not ui.opened and not ui.sent
+        return
+    outcome = await service.reply(core, event.id, "只发给 A")
+    if ui.refusal:
+        assert outcome["status"] == "cancelled" and not ui.sent and not ui.opened
+        return
+    assert ui.opened == ["a"] and ui.sent == [("a", "只发给 A")]
+    if condition == "unknown":
+        assert outcome["status"] == "uncertain"
+        ui.current = "b"
+        assert (await service.reply(core, event.id, "再试一次", retry_unsent=True))["duplicate"]
+        assert ui.opened == ["a"] and len(ui.sent) == 1
+    else:
+        assert outcome["status"] == "succeeded"
 
 
 def setup(store, platform="qq", *, private=False, admit=False):
@@ -136,6 +264,30 @@ async def test_unattributed_private_text_and_ambiguous_history_are_not_ingested(
     ui.messages[:] = [Message("unknown",MARK),Message("unknown","桥：被修改的历史")]
     assert await port.receive(pos) == ([], pos)
     assert isinstance(port, DesktopPort)
+
+
+async def test_excluded_desktop_history_is_not_given_a_fresh_timestamp_after_lift(pg_store):
+    import time
+
+    from companion_core.reply_exclusion import ReplyExclusions
+
+    core, ui = setup(pg_store)
+    port, = core.platforms.all()
+    route, = routes(pg_store, "qq", "desk")
+    # Native timestamps have conservative whole-second exclusion boundaries.
+    # The first genuinely new message below is read after that boundary.
+    auth = ReplyExclusions(pg_store, clock=lambda: time.time() - 5)
+    _, position = await port.receive({})
+    denied = auth.update(route.scope, excluded=True, expected_version=None, actor="operator")
+    ui.messages.append(Message("in", "暂停期间收到"))
+    assert await port.receive(position) == ([], position)
+    auth.update(route.scope, excluded=False, expected_version=denied["version"], actor="operator")
+    batch, resumed = await port.receive(position)
+    assert not batch
+    ui.messages.append(Message("in", "恢复后的一条新来信"))
+    batch, _ = await port.receive(resumed)
+    assert [event.text for event in batch] == ["恢复后的一条新来信"]
+    port.validate_event(batch[0])
 
 
 @pytest.mark.parametrize(("index","kind"), [(0,"dm_reply"),(-1,"reply")])

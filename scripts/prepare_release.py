@@ -72,7 +72,7 @@ ROOT_FILES = {
     "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "pyproject.toml", ".gitignore", ".gitattributes",
     "constraints-windows.txt", ".agents/plugins/marketplace.json",
     "output/design-review/tools/receive_room_art.py", "output/design-review/tools/check_pixel_room.py",
-    "docs/DEVELOPMENT.md", "docs/GETTING_STARTED.md", "docs/RELEASE_NOTES.md",
+    "docs/DEVELOPMENT.md", "docs/GETTING_STARTED.md", "docs/LINUX_INSTALL.md", "docs/RELEASE_NOTES.md",
     "docs/微信支持范围.md", "docs/桌面声明.md", "docs/模型选择参考.md",
     "platforms/linux/README.md",
 }
@@ -80,7 +80,9 @@ ROOT_FILES = {
 # Include only their reviewed source files, even when a generated file is valid text.
 PLATFORM_FILES = {
     "platforms/linux/package": ("build_deb.py",),
-    "platforms/linux/bridges": ("README.md", "requirements.txt", "qiban-bridges.service"),
+    "platforms/linux/bridges": ("README.md", "requirements.txt", "qiban-bridges.service", "qiban-management.service",
+                                "qiban-connect.desktop", "qiban-client-display.service", "qiban-client@.service",
+                                "verify_connections.py"),
     "platforms/linux/core": (
         "Dockerfile",
         "Dockerfile.dockerignore",

@@ -33,7 +33,7 @@ internal static class StorageComponent
     // every other request keeps its previous deadline. The reply read here and the
     // Call deadline below must stay matched at worker+5s, or a slow switch would be
     // reported as a lost backend and the page would offer a retry it must not make.
-    static int ReplySeconds(JsonElement request)=>PortableOperation(request,out bool cancel)
+    internal static int ReplySeconds(JsonElement request)=>PortableOperation(request,out bool cancel)
         ?(cancel?DesktopPortable.CancelSeconds:DesktopPortable.OperationSeconds)
         :ModelCatalogRequest(request)?30:BackupOperation(request)?120:WeChatSetup(request)?55:20;
     static int CallMilliseconds(JsonElement request)=>PortableOperation(request,out bool cancel)
@@ -48,7 +48,9 @@ internal static class StorageComponent
         path=Path.GetFullPath(path);
         return ProbeService.Definition(pipe) with
         {
-            Id="encrypted-storage",StartupTimeout=TimeSpan.FromSeconds(30),StopTimeout=TimeSpan.FromSeconds(15),
+            // The first launch verifies the packaged files and opens the user's database
+            // on cold storage. Steady-state IPC uses its own shorter deadlines.
+            Id="encrypted-storage",StartupTimeout=TimeSpan.FromSeconds(180),StopTimeout=TimeSpan.FromSeconds(15),
             Launch=()=>
             {
                 var spec=Load(path);
@@ -98,9 +100,9 @@ internal static class StorageComponent
         using var process=Process.Start(info)!;
         var processExit=process.WaitForExitAsync();
         var errors=process.StandardError.BaseStream.CopyToAsync(Stream.Null);
-        async Task Expect(string field)
+        async Task Expect(string field,int seconds=20)
         {
-            string? line=await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(20));
+            string? line=await process.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(seconds));
             if(line is null)throw new IOException("storage_process_exited");
             using var response=JsonDocument.Parse(line);
             if(response.RootElement.TryGetProperty(field,out var ok)&&ok.ValueKind==JsonValueKind.True)return;
@@ -108,7 +110,7 @@ internal static class StorageComponent
         }
         try
         {
-            await Expect("ready");
+            await Expect("ready",120);
             File.WriteAllText(Path.Combine(spec.LogDirectory,"storage-process.json"),JsonSerializer.Serialize(new{worker=Environment.ProcessId,pid=process.Id}));
             while(!process.HasExited)
             {
