@@ -82,6 +82,29 @@ def test_linux_bili_remote_web_login_can_rebind_missing_secret(pg_store, monkeyp
     manager.bili.close()
 
 
+def test_linux_role_tools_report_the_paired_transport(pg_store):
+    from qiban.desktop_management import DesktopManagement, provision_owner
+    from qiban.desktop_role_tools import remember_directory
+    from qiban.linux_bridge.management import BridgeManagement
+    from tests_postgres.test_desktop_management import call
+
+    provision_owner(pg_store, "bridge-capabilities", "test-owner")
+    manager = DesktopManagement(pg_store, "bridge-capabilities", "test-owner")
+    manager.linux_platforms = BridgeManagement(manager)
+    capabilities = call(manager, "reminders.list", {"after": None})["result"]["capabilities"]
+    assert capabilities == {"qq": {"private": False, "group": False},
+                            "wechat": {"private": False, "group": False},
+                            "bilibili": {"private": True, "group": False}}
+    for platform in ("qq", "wechat"):
+        pg_store.set_state("linux-desktop-account:" + platform, "paired-account")
+        remember_directory(pg_store, platform, "paired-account", {"old-group": "Old directory"})
+        scope = {"platform": platform, "account": "paired-account"}
+        assert call(manager, "group_modes.list", {**scope, "after": None})["result"] == {"items": [], "next": None}
+        change = {**scope, "target": "old-group", "expected": None, "listen": True, "proactive": True}
+        assert call(manager, "group_modes.save", change)["error"] == "group_unknown"
+        assert call(manager, "group_modes.list", {**scope, "account": "old-account", "after": None})["error"] == "edit_conflict"
+
+
 class Desktop:
     def __init__(self, platform):
         self.messages = [Message("in" if platform == "qq" else "unknown", MARK)]

@@ -37,6 +37,14 @@ def row(store, scope, name, db, *, enrolled):
 def registered(manager, platform, account, db):
     if platform not in ("qq", "wechat") or not isinstance(account, str):
         raise AssistantError("management_request", "平台或账号无效")
+    bridge = getattr(manager, "linux_platforms", None)
+    if bridge is not None:
+        # The Linux text bridge pairs private chats. A directory from an older
+        # installation does not register any groups with this transport.
+        for entry in bridge.accounts(db=db):
+            if (entry["platform"], entry["account"]) == (platform, account):
+                return entry["account_identity"], {}, entry["targets"]
+        raise AssistantError("edit_conflict", "账号已经改变，请重新读取")
     if platform == "wechat":
         from .archived_account_settings import has_local_connector, selection
 
@@ -61,8 +69,11 @@ def operate(manager, request, op, args):
     if op == "reminders.list":
         from .desktop_matters import reminder_row
         page = reminders.listing(store, **args, project=lambda value: reminder_row(store, value))
+        # Advertise host support even before an account is paired. On Linux QQ
+        # can reply to an incoming event, but has no deliver_reminder operation.
+        qq_outbound = getattr(manager, "linux_platforms", None) is None
         return {**page, "capabilities": {
-            "qq": {"private": True, "group": True}, "bilibili": {"private": True, "group": False},
+            "qq": {"private": qq_outbound, "group": qq_outbound}, "bilibili": {"private": True, "group": False},
             "wechat": {"private": False, "group": False}}}
     if op in {"reminders.cancel", "reminders.reschedule"}:
         if not isinstance(args["id"], str) or not isinstance(args["expected"], str):

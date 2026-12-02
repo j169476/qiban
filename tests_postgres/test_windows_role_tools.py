@@ -29,6 +29,9 @@ def manager(store, clock):
 def test_directory_group_modes_and_scoped_capabilities(pg_store):
     from qiban.desktop_role_tools import remember_directory
     api = manager(pg_store, lambda: 1792922390)
+    assert result(api, "reminders.list", {"after": None})["capabilities"] == {
+        "qq": {"private": True, "group": True}, "bilibili": {"private": True, "group": False},
+        "wechat": {"private": False, "group": False}}
     qq_registered(pg_store)
     wechat_registered(pg_store)
     remember_directory(pg_store, "qq", "10001", {"12345": "合成旁听群"}, complete=True)
